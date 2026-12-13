@@ -367,7 +367,7 @@ class Panel:
 PAGE = """<!doctype html><html lang="ru"><head><meta charset="utf-8">
 <title>xingchi · панель</title><meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
-:root{--bg:#0d1117;--card:#161b22;--fg:#e6edf3;--dim:#8b949e;--acc:#2f81f7;--ok:#3fb950;--bad:#f85149;--warn:#d29922}
+:root{color-scheme:dark;--bg:#0e0f1a;--card:#171827;--fg:#f7f5ff;--dim:#b1aac4;--acc:#cfbaff;--ok:#74dfc4;--bad:#ff93a4;--warn:#ffb48f}
 *{box-sizing:border-box}body{background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif;margin:0;padding:24px;max-width:980px;margin-inline:auto}
 h1{font-size:20px;margin:0 0 4px}.sub{color:var(--dim);font-size:12px;margin-bottom:20px}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin-bottom:20px}
@@ -389,8 +389,24 @@ pre{background:#010409;border:1px solid #30363d;border-radius:8px;padding:12px;m
 .connection .endpoint{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .connection .endpoint button{margin-left:auto}.connection .sub{margin:6px 0 0}
 #catalog-status{font-size:13px}
+body{max-width:1120px;font-family:'IBM Plex Sans',system-ui,sans-serif}
+header{position:relative;isolation:isolate;overflow:hidden;background:#171429;padding:42px 32px;border-radius:22px 22px 0 0}
+header svg{position:absolute;right:0;top:0;width:78%;height:100%;z-index:-1;mask-image:linear-gradient(90deg,transparent,#000 48%)}
+.swifts{transform:translate(454px,76px)}
+@media(prefers-reduced-motion:no-preference){.swifts{animation:glide 4.8s ease-out forwards}.mist{animation:drift 4.8s ease-out forwards}}
+@keyframes glide{to{transform:translate(510px,57px)}}
+@keyframes drift{to{transform:translateX(-45px)}}
+h1{font:normal clamp(36px,5vw,60px)/1.15 'C059',Georgia,serif;letter-spacing:-.04em}
+header .sub{margin:0;color:#e5dcf3}
+.card{border-color:#303145;border-radius:16px;padding:20px}
+.connection{border-radius:0 0 22px 22px}
+.card h2{text-transform:none;letter-spacing:0;font-size:14px}
+.sub{font-size:14px}.big{font-size:32px;font-variant-numeric:tabular-nums}
+button.primary,button.primary:hover{background:#cfbaff;color:#211931}
+button:focus-visible,input:focus-visible{outline:2px solid var(--warn);outline-offset:3px}
+@media(max-width:680px){body{padding:12px}header{padding:130px 18px 18px}header svg{width:100%;height:165px;mask-image:linear-gradient(#000 56%,transparent)}.card{padding:15px}.connection .endpoint button{margin:0}.tabs{flex-wrap:wrap}input{max-width:100%}}
 </style></head><body>
-<h1>星驰API · панель управления</h1><div class="sub">авторег → ingest → локальный релей :8799</div>
+<header>__SUMMIT__<h1>Xingchi Pool</h1><div class="sub">Локальный релей :8799</div></header>
 <section class="card connection" aria-labelledby="connection-title">
  <div class="row"><h2 id="connection-title">Подключение · OpenAI Responses</h2><span id="catalog-status" role="status">Проверка каталога…</span></div>
  <div class="endpoint"><span>Base URL</span><code id="base-url">–</code>
@@ -490,7 +506,7 @@ async function refresh(){
  }catch(e){if(v===version)toast('Ошибка обновления: '+e.message)}
 }
 refresh();setInterval(refresh,2000);
-</script></body></html>"""
+</script></body></html>""".replace("__SUMMIT__", (HERE / "summit.svg").read_text(encoding="utf-8"))
 
 
 class Handler(BaseHTTPRequestHandler):
