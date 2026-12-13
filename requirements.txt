@@ -1,0 +1,3 @@
+# Direct dependencies recorded from the source environment (Python 3.12).
+camoufox==0.5.9
+requests==2.34.2
