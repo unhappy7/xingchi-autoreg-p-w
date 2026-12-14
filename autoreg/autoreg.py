@@ -5,12 +5,9 @@
   2. /register + Turnstile (humanize) -> токен -> POST /api/v1/auth/register
   3. POST /api/v1/user/checkin  (чек-ин)
   4. POST /api/v1/keys -> API-ключ
-  5. Отправка ключа в Telegram-бота
 
 Запуск:
-  python -I autoreg.py --count 1 --tg-token 123:ABC --tg-chat 123456789
   python -I autoreg.py --count 10 --conc 2
-  env: TG_BOT_TOKEN, TG_CHAT_ID
 """
 
 import sys
@@ -20,8 +17,6 @@ import time
 import random
 import string
 import asyncio
-import urllib.request
-import urllib.parse
 
 from camoufox.async_api import AsyncCamoufox
 
@@ -64,8 +59,6 @@ HEADLESS = bool(arg("headless", False)) or os.environ.get("HEADLESS") == "1"
 EMAIL_DOMAIN = arg("domain", os.environ.get("DOMAIN", "example.invalid"))
 TS_WAIT = int(arg("ts-wait", "90"))
 PASSWORD_FIXED = arg("password", os.environ.get("PASSWORD") or None)
-TG_TOKEN = arg("tg-token", os.environ.get("TG_BOT_TOKEN", ""))
-TG_CHAT = arg("tg-chat", os.environ.get("TG_CHAT_ID", ""))
 GROUP_ID = int(arg("group", os.environ.get("GROUP", "0"))) or None
 AFF_CODE = arg("aff", os.environ.get("AFF_CODE", ""))
 PAUSE_MIN = float(arg("pause-min", os.environ.get("PAUSE_MIN", "3")))
@@ -113,50 +106,6 @@ def save(rec):
     if rec.get("api_key"):
         with open(OUT_KEYS, "a", encoding="utf-8") as f:
             f.write(rec["api_key"] + "\n")
-
-
-def tg_send(text: str) -> bool:
-    if not TG_TOKEN or not TG_CHAT:
-        return False
-    url = f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage"
-    data = urllib.parse.urlencode({
-        "chat_id": TG_CHAT,
-        "text": text,
-        "parse_mode": "HTML",
-        "disable_web_page_preview": "true",
-    }).encode()
-    try:
-        req = urllib.request.Request(url, data=data, method="POST")
-        with urllib.request.urlopen(req, timeout=20) as r:
-            return r.status == 200
-    except Exception as e:
-        print("  tg error:", str(e)[:120])
-        return False
-
-
-def tg_send_document_sync(json_bytes: bytes, filename: str, caption: str = "") -> bool:
-    """Отправка JSON-файла в Telegram через sendDocument."""
-    if not TG_TOKEN or not TG_CHAT:
-        return False
-    try:
-        import requests
-        r = requests.post(
-            f"https://api.telegram.org/bot{TG_TOKEN}/sendDocument",
-            data={"chat_id": TG_CHAT, "caption": caption[:1000], "parse_mode": "HTML"},
-            files={"document": (filename, json_bytes, "application/json")},
-            timeout=40,
-        )
-        ok = r.status_code == 200 and bool(r.json().get("ok"))
-        if not ok:
-            print("  tg doc error:", r.text[:150])
-        return ok
-    except Exception as e:
-        print("  tg doc error:", str(e)[:150])
-        return False
-
-
-async def tg_send_document(json_bytes: bytes, filename: str, caption: str = "") -> bool:
-    return await asyncio.to_thread(tg_send_document_sync, json_bytes, filename, caption)
 
 
 def proxy_kwargs():
@@ -315,20 +264,6 @@ async def register_one(idx: int) -> bool:
                 "key_status": key.get("status"),
                 "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             }
-            # 5) Telegram: аккаунт текстом (JSON-выгрузка — только командой /keys)
-            if TG_TOKEN and TG_CHAT:
-                msg = (
-                    f"<b>星驰API · аккаунт</b>\n"
-                    f"email: <code>{email}</code>\n"
-                    f"pass: <code>{password}</code>\n"
-                    f"key: <code>{api_key or 'MISSING'}</code>\n"
-                    f"group: {key.get('gid')} · balance: {ci_amount} · checkin: {'ok' if ci_ok else 'no'}"
-                )
-                rec["tg_sent"] = await asyncio.to_thread(tg_send, msg)
-                print(f"{tag} TG sent={rec['tg_sent']}")
-            else:
-                rec["tg_sent"] = "off"
-
             save(rec)
             print(f"{tag} OK {email} key={api_key[:14] + '…' if api_key else 'MISSING(' + str(key.get('status')) + ')'} grp={key.get('gid')} bal={ci_amount} checkin={checkin['status']}")
             return True
@@ -345,8 +280,7 @@ async def register_one(idx: int) -> bool:
 
 
 async def main():
-    tg_state = "on" if (TG_TOKEN and TG_CHAT) else "off"
-    print(f"count={COUNT} conc={CONC} proxy={PROXY} domain={EMAIL_DOMAIN} tg={tg_state} aff={AFF_CODE or '-'}")
+    print(f"count={COUNT} conc={CONC} proxy={PROXY} domain={EMAIL_DOMAIN} aff={AFF_CODE or '-'}")
     queue = list(range(1, COUNT + 1))
     ok = 0
     lock = asyncio.Lock()
@@ -371,8 +305,6 @@ async def main():
 
     await asyncio.gather(*[worker() for _ in range(min(CONC, COUNT))])
     print(f"done {ok}/{COUNT}")
-    if TG_TOKEN and TG_CHAT:
-        tg_send(f"Авторег завершён: {ok}/{COUNT}. Все ключи — командой /keys в боте.")
 
 
 asyncio.run(main())
