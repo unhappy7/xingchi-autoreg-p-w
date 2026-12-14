@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Xingchi Pool</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/panel.css">
+  <script defer src="/panel.js"></script>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.4"/><rect x="14" y="3" width="7" height="7" rx="1.4"/><rect x="3" y="14" width="7" height="7" rx="1.4"/><rect x="14" y="14" width="7" height="7" rx="1.4"/></symbol>
+  <symbol id="stack" viewBox="0 0 24 24"><path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></symbol>
+  <symbol id="tune" viewBox="0 0 24 24"><path d="M3 7h3m6 0h9M3 17h9m6 0h3"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></symbol>
+  <symbol id="terminal" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/></symbol>
+  <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2.5"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2"/></symbol>
+  <symbol id="refresh" viewBox="0 0 24 24"><path d="M3.5 10A8.5 8.5 0 1 1 5 17M3 4v6h6"/></symbol>
+  <symbol id="power" viewBox="0 0 24 24"><path d="M12 2v10M6.4 5.4a9 9 0 1 0 11.2 0"/></symbol>
+  <symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+  <symbol id="key" viewBox="0 0 24 24"><path d="M10.5 11a5.9 5.9 0 1 1 3 3L10 17H7v3H3v-4Z"/><circle cx="17" cy="7" r=".9"/></symbol>
+  <symbol id="wave" viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></symbol>
+  <symbol id="cube" viewBox="0 0 24 24"><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10M8 4.3l9 5"/></symbol>
+  <symbol id="db" viewBox="0 0 24 24"><ellipse cx="12" cy="5.5" rx="8" ry="3.5"/><path d="M4 5.5v13c0 4.6 16 4.6 16 0v-13M4 12c0 4.6 16 4.6 16 0"/></symbol>
+  <symbol id="server" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><path d="M6 6.5h1m-1 11h1"/></symbol>
+  <symbol id="send" viewBox="0 0 24 24"><path d="m3 11 18-8-8 18-2-8-8-2Zm8 2L21 3"/></symbol>
+  <symbol id="upload" viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4"/></symbol>
+  <symbol id="arrow" viewBox="0 0 24 24"><path d="M3 12h17m-7-7 7 7-7 7"/></symbol>
+  <symbol id="play" viewBox="0 0 24 24"><path d="M6 4v16l14-8z"/></symbol>
+  <symbol id="pause" viewBox="0 0 24 24"><path d="M8 5v14m8-14v14" stroke-width="3"/></symbol>
+  <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></symbol>
+  <symbol id="moon" viewBox="0 0 24 24"><path d="M21 14A9 9 0 0 1 10 3a9 9 0 1 0 11 11Z"/></symbol>
+  <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+</svg>
+<button type="button" class="skip" id="skip">К содержимому</button>
+<header><div class="wrap mast">
+  <a class="brand" href="#overview" aria-label="Xingchi Pool · Обзор"><svg viewBox="0 0 40 40" aria-hidden="true"><path fill="currentColor" d="M0 5h12l8 10L28 5h12L26 20l14 15H28l-8-10-8 10H0l14-15Z"/><path fill="var(--bg)" d="M0 27 40 10v3L0 30z"/></svg>Xingchi <span>Pool</span></a>
+  <nav aria-label="Разделы панели">
+    <a href="#overview"><svg><use href="#grid"/></svg>Обзор</a>
+    <a href="#providers"><svg><use href="#stack"/></svg>Провайдеры</a>
+    <a href="#scanner"><svg><use href="#wave"/></svg>Сканер</a>
+    <a href="#actions"><svg><use href="#tune"/></svg>Действия</a>
+    <a href="#logs"><svg><use href="#terminal"/></svg>Журналы</a>
+  </nav>
+  <div class="tools"><button id="theme" class="icon" aria-label="Сменить тему"><i></i><span>Фиолетовая</span></button></div>
+</div></header>
+<main class="wrap" tabindex="-1">
+  <div id="connection-error" role="alert" hidden>Нет связи с панелью. Данные могут быть устаревшими. Повторяем подключение…</div>
+  <section data-view="overview">
+    <div class="hero card">
+      <svg class="art city" viewBox="0 0 800 280" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+        <defs>
+          <linearGradient id="night" x2="0" y2="1"><stop stop-color="var(--city-sky,#090d27)"/><stop offset=".52" stop-color="#50237c"/><stop offset=".8" stop-color="var(--city-horizon,#ff488d)"/></linearGradient>
+          <linearGradient id="disk" x2="0" y2="1"><stop stop-color="#ffeed6"/><stop offset="1" stop-color="var(--city-sun,#ff388f)"/></linearGradient>
+          <pattern id="windows" patternUnits="userSpaceOnUse" width="22" height="26">
+            <path fill="var(--city-windows,#101331)" d="M0 0H22V26H0z"/><path stroke="var(--city-panes,#28548d)" stroke-width="2" d="M1 4h11m3 0h5M1 11h6m2 0h11M4 18h14"/><path stroke="var(--city-lights,#51faff)" d="M1 4h4m6 14h6"/>
+          </pattern>
+          <pattern id="scan" patternUnits="userSpaceOnUse" width="4" height="5"><path stroke="var(--city-scan,#07091c)" d="M0 0h4"/></pattern>
+        </defs>
+        <path fill="url(#night)" d="M0 0H800V280H0z"/>
+        <circle cx="493" cy="131" r="105" fill="none" stroke="#ffa6fa" opacity=".35"/>
+        <circle cx="493" cy="131" r="86" fill="url(#disk)"/>
+        <path stroke="#692669" stroke-width="4" d="M407 136h172M409 148h168M412 160h162M418 172h150M426 184h134"/>
+        <path fill="#361957" d="M0 280V119h290v32h53v-43h31v41h30v-22h15v58h32v-34h14v26h31v-13h27v-44h23v20h16V93h45v45h88v-20h105v162Z"/>
+        <path fill="url(#windows)" d="M260 280V80h58v119h24v-44h44v54h34v-38h24v40h56v-21h40v-54h31v19h27V65h37v116h42v-65h72V45h51v235Z"/>
+        <path fill="var(--city-towers,#090e22)" d="M0 280V135h230V72h42v71h28v-18h34V69h7V40h27v53h10v103h39v35h57v-26h53v-41h26v52h59V98h33V39h8V20h23v38h13v134h30v-52h50v-38h31v178Z"/>
+        <path fill="none" stroke="var(--city-neon,#46f9ff)" stroke-width="2" d="M341 87V40h27v53h10v96M612 204V98h24m9-14V39h8V20h23v38h13v116M527 191v-27h26"/>
+        <path stroke="#fe43a4" stroke-width="4" d="M350 58v95m9-69v69m301-110v80m8-80v57m8 10v42M719 143h46m-46 7h46"/>
+        <path stroke="var(--city-aerial,#86faff)" d="M357 38V3m312 17V0M588 59H471m-89 52h67m144 16h-78"/>
+        <g fill="#ff54ae"><circle cx="357" cy="4" r="2"/><circle cx="472" cy="59" r="2"/></g>
+        <path fill="var(--city-road,#090b19)" stroke="#823baf" d="M0 220h320l173 33 307-70v100H0Z"/>
+        <path stroke="var(--city-rail,#35efff)" stroke-width="2" d="M459 279l341-83m-235 84 235-64"/>
+        <path class="express" stroke="#ff569e" stroke-width="4" stroke-dasharray="75 340" d="M800 205L500 280"/>
+        <path fill="url(#scan)" opacity=".35" d="M0 0h800v280H0z"/>
+      </svg>
+      <div class="eyebrow"><i id="led"></i>Локальный API</div>
+      <h1 id="pool-title">Проверяем пул…</h1>
+      <div class="address"><code id="base-url">—</code><button class="icon" id="copy-url" disabled aria-label="Скопировать Base URL" title="Скопировать Base URL"><svg><use href="#copy"/></svg></button></div>
+      <div class="row"><button class="primary" data-restart disabled><svg><use href="#refresh"/></svg><span>Управление пулом</span></button><a class="btn" href="#providers"><svg><use href="#plus"/></svg>Добавить провайдера</a></div>
+    </div>
+    <div class="metrics">
+      <article class="card"><h3><svg><use href="#key"/></svg>Ключи в пуле</h3><strong id="pool-acc">—</strong><p id="capacity">Загрузка…</p></article>
+      <article class="card"><h3><svg><use href="#wave"/></svg>Запросы в работе</h3><strong id="flight">—</strong><p id="load">Загрузка…</p><div class="meter"><div></div></div></article>
+      <article class="card"><h3><svg><use href="#db"/></svg>Аккаунты Xingchi</h3><strong id="db-acc">—</strong><p id="db-fresh">Загрузка…</p></article>
+      <article class="card"><h3><svg><use href="#stack"/></svg>Внешние ключи</h3><strong id="provider-count">—</strong><p id="provider-detail">Загрузка…</p></article>
+    </div>
+    <article class="card pulse">
+      <div><h2>Одновременные запросы</h2><span class="hint" id="trace-window">Ожидаем данные…</span></div>
+      <svg class="art" viewBox="0 0 300 52" preserveAspectRatio="none" aria-hidden="true">
+        <path stroke="var(--line)" d="M0 5H300M0 26H300M0 47H300"/>
+        <path id="trace" fill="none" stroke="var(--input)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+        <path id="trace-tip" stroke="var(--input)" stroke-width="9" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
+      </svg>
+      <div>Пик<strong id="peak">—</strong></div><div>В среднем<strong id="mean">—</strong></div>
+    </article>
+    <article class="card block usage" aria-labelledby="usage-title">
+      <div class="heading"><h2 id="usage-title"><svg><use href="#wave"/></svg>Расход токенов</h2>
+        <div class="switch" role="group" aria-label="Период учёта"><button data-period="today" aria-pressed="true">Сегодня</button><button data-period="all" aria-pressed="false">Всё время</button></div>
+      </div>
+      <div class="usage-body">
+      <div class="dial" aria-hidden="true">
+        <svg class="art" viewBox="0 0 220 220" fill="none" stroke-width="14" transform="rotate(-90)">
+          <circle cx="110" cy="110" r="91" stroke="var(--line)"/>
+          <circle id="ring-in" cx="110" cy="110" r="91" pathLength="100" stroke="var(--input)" stroke-dasharray="0 100"/>
+          <circle id="ring-out" cx="110" cy="110" r="91" pathLength="100" stroke="var(--output)" stroke-dasharray="0 100"/>
+          <circle cx="110" cy="110" r="105" pathLength="100" stroke="var(--dim)" stroke-dasharray=".16 .84" stroke-width="4" opacity=".55"/>
+          <circle cx="110" cy="110" r="105" pathLength="100" stroke="var(--fg)" stroke-dasharray=".22 9.78" stroke-width="8"/>
+        </svg>
+        <div><strong id="dial-value">—</strong>входящих</div>
+      </div>
+      <div class="breakdown">
+        <div><h3>Всего токенов</h3><strong id="tokens-total">—</strong><p class="hint" id="tokens-average"></p></div>
+        <div><h3><i></i>Входящие</h3><strong id="tokens-input">—</strong><p class="hint" id="input-percent"></p></div>
+        <div><h3><i></i>Исходящие</h3><strong id="tokens-output">—</strong><p class="hint" id="output-percent"></p></div>
+      </div>
+      </div>
+      <div class="hint spread"><span id="coverage">Загрузка статистики…</span><span id="since"></span></div>
+      <p class="notice" id="usage-note" hidden></p>
+      <section class="speed" aria-labelledby="speed-title">
+        <div class="spread"><h2 id="speed-title">Скорость моделей</h2><a class="btn link" href="#scanner">Сравнить модели<svg><use href="#arrow"/></svg></a></div>
+        <p class="hint" id="speed-empty">Пока нет замеров за этот период.</p>
+        <div id="speed-rows"></div>
+        <details><summary>Как читать замеры</summary>
+          Средние по успешным ответам с начала сбора метрик. TTFS — время до первого события потока, TTFT — до первого фрагмента текста. Полное время включает ожидание ответа. TPS — оценка скорости между первым и последним фрагментами текста по числу выходных токенов провайдера. Буферизация и скрытые токены влияют на точность. Прочерк означает, что замера нет.
+        </details>
+      </section>
+    </article>
+    <div class="columns">
+      <article class="card block"><div class="heading"><h2><svg><use href="#cube"/></svg>Модели пула</h2><span class="count" id="models-count">—</span></div>
+        <p class="notice" id="catalog-error" hidden></p><input id="model-search" type="search" placeholder="Найти модель" aria-label="Найти модель" hidden>
+        <ul class="list" id="models"></ul><p class="hint">Нажмите на модель, чтобы скопировать её ID.</p>
+      </article>
+      <article class="card block"><div class="heading"><h2><svg><use href="#server"/></svg>Состояние системы</h2></div>
+        <dl><div><dt>Пул</dt><dd id="proc-pool">—</dd></div><div><dt>Авторегистрация</dt><dd id="proc-reg">—</dd></div><div><dt>Склейка истории</dt><dd id="merge">—</dd></div></dl>
+        <p class="hint" id="merge-detail"></p>
+      </article>
+    </div>
+  </section>
+  <section data-view="providers" hidden>
+    <div class="page"><h1>Провайдеры</h1><p>Добавляйте ключи OpenAI-совместимых сервисов в общий пул.</p></div>
+    <div class="columns">
+      <form class="card block" id="provider-form" autocomplete="off" method="post">
+        <div class="heading"><h2 id="provider-title"><svg><use href="#plus"/></svg>Добавить провайдера</h2></div>
+        <fieldset id="provider-fields">
+          <label for="provider-url">Base URL</label>
+          <input id="provider-url" type="url" placeholder="https://api.example.com/v1" required spellcheck="false" aria-describedby="url-help">
+          <p class="hint" id="url-help">Для внешнего сервиса укажите HTTPS или http://IPv4:порт с публичным IP. Если путь пуст, добавим /v1.</p>
+          <label for="provider-models">ID моделей <small>Необязательно</small></label>
+          <textarea id="provider-models" rows="2" spellcheck="false" placeholder="Через запятую или по одной в строке"></textarea>
+          <p class="hint">Если оставить пустым, панель запросит /models с первым ключом.</p>
+          <div class="field-title"><label for="provider-keys">API-ключи</label><button class="link" id="choose-file" type="button"><svg><use href="#upload"/></svg>Выбрать TXT</button></div>
+          <input id="provider-file" type="file" accept=".txt,text/plain" hidden>
+          <textarea id="provider-keys" rows="5" required spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off" placeholder="Вставьте ключи по одному на строку"></textarea>
+          <div class="hint spread"><span>До 1000 ключей и 5 МиБ</span><span id="key-count">Строк: 0</span></div>
+          <button class="primary" type="submit"><svg><use href="#db"/></svg>Сохранить ключи</button>
+        </fieldset>
+        <p id="import-status" class="notice" role="status" hidden></p>
+      </form>
+      <div class="rail">
+        <article class="card block"><div class="heading"><h2><svg><use href="#stack"/></svg>В базе</h2><span class="count" id="providers-count">—</span></div><ul class="list" id="providers-list"></ul></article>
+        <article class="card block"><h2>Как применить изменения</h2><p class="explain">Пул читает ключи из базы при запуске. После сохранения нескольких провайдеров достаточно одной перезагрузки.</p><button data-restart disabled><svg><use href="#refresh"/></svg><span>Управление пулом</span></button></article>
+      </div>
+    </div>
+  </section>
+  <section data-view="scanner" hidden>
+    <div class="page"><h1>Сканер моделей</h1><p>Сравните скорость генерации (TPS) и время до первого текста (TTFT).</p></div>
+    <form id="scan-form" class="columns even" autocomplete="off" method="post">
+      <fieldset class="card block" id="scan-picker" aria-labelledby="scan-model-title" disabled>
+        <div class="heading"><h2 id="scan-model-title"><svg><use href="#cube"/></svg>Модели</h2><span class="count" id="scan-selected">—</span></div>
+        <div class="switch" id="scan-mode" role="radiogroup" aria-label="Подключение">
+          <label><input type="radio" name="source" id="scan-direct" value="direct" checked><span>Напрямую</span></label>
+          <label><input type="radio" name="source" id="scan-pool" value="pool"><span>Через пул</span></label>
+        </div>
+        <fieldset id="scan-credentials">
+          <label for="scan-protocol">Протокол API</label>
+          <select id="scan-protocol">
+            <option value="auto">Авто по URL</option>
+            <option value="openai">OpenAI-совместимый (любой бренд)</option>
+            <option value="anthropic">Anthropic Messages</option>
+            <option value="gemini">Gemini</option>
+          </select>
+          <label for="scan-base-url">Base URL <small id="scan-url-hint">OpenAI-совместимый API</small></label>
+          <input type="url" id="scan-base-url" placeholder="https://api.example.com/v1" spellcheck="false" required>
+          <label for="scan-api-key">API Key</label>
+          <input type="password" id="scan-api-key" placeholder="Один ключ API" spellcheck="false" required>
+          <button type="button" id="scan-load" disabled>Загрузить модели</button>
+        </fieldset>
+        <input type="search" id="scan-search" placeholder="Найти модель" aria-label="Поиск моделей для проверки" hidden>
+        <div class="spread" id="scan-bulk" hidden><button type="button" class="link" id="scan-all">Выбрать все</button><button type="button" class="link" id="scan-clear">Снять выбор</button></div>
+        <ul class="list" id="scan-models"></ul>
+        <p class="hint" id="scan-empty" role="status">Адрес и ключ будут очищены при запуске проверки.</p>
+        <p class="hint" id="scan-pool-hint" hidden>После добавления провайдера перезагрузите пул, чтобы увидеть новые модели.</p>
+      </fieldset>
+      <div class="card block">
+        <div class="heading"><h2><svg><use href="#tune"/></svg>Серия запросов</h2><span class="count" id="scan-count">—</span></div>
+        <fieldset id="scan-options" disabled>
+          <legend id="scan-api-label">API</legend>
+          <div class="switch" id="scan-api-switch">
+            <label><input type="radio" name="api" value="chat" checked><span>Chat</span></label>
+            <label><input type="radio" name="api" value="responses"><span>Responses</span></label>
+            <label><input type="radio" name="api" value="both"><span>Оба API</span></label>
+          </div>
+          <div class="spread field"><label for="scan-repeats">Повторов на модель и API <small>1–20</small></label><input type="number" id="scan-repeats" min="1" max="20" value="5" required></div>
+        </fieldset>
+        <p class="explain">Каждый запрос расходует токены. Модель должна вывести 20 чисел подряд со случайного старта. Запросы идут по одному, до 90 с каждый.</p>
+        <button type="submit" id="scan-start" class="primary" disabled><svg><use href="#play"/></svg>Запустить проверку</button>
+        <button type="button" id="scan-stop" class="danger" hidden>Остановить проверку</button>
+        <p id="scan-message" class="notice" role="status" data-tone="warn" hidden></p>
+      </div>
+    </form>
+    <article class="card block results" id="scan-report" hidden>
+      <div class="heading"><h2><svg><use href="#wave"/></svg>Результаты серии <span class="badge" id="scan-source"></span></h2><button id="scan-export" class="link" disabled>Скачать JSON</button></div>
+      <div class="spread" role="status"><strong id="scan-status"></strong><span class="count" id="scan-done"></span></div>
+      <progress id="scan-progress" aria-label="Выполнено запросов" max="1" value="0"></progress>
+      <p class="hint" id="scan-current"></p>
+      <p class="notice" id="scan-error" data-tone="bad" hidden></p>
+      <div id="scan-comparison" hidden>
+        <div class="spread scan-sort"><h2>Сравнение</h2><label>Сначала <select id="scan-order">
+          <option value="tps">высокий TPS</option><option value="ttft_ms">низкий TTFT</option>
+          <option value="total_ms">короткое время ответа</option><option value="verified">больше верных ответов, %</option>
+        </select></label></div>
+        <p class="hint">Медиана и p95 по успешным ответам. Раскройте строку, чтобы посмотреть каждый запрос.</p>
+        <div class="row scan-key hint"><span>До первого текста</span><span>До завершения</span><span>TTFT доступен не для всех ответов</span></div>
+        <div id="scan-rows"></div>
+      </div>
+      <p class="hint scan-retention">Панель хранит последнюю серию до следующего запуска проверки или перезапуска панели.</p>
+    </article>
+    <details class="card block results scan-help"><summary>Как читать результаты</summary>
+      <p>«Ответы» — завершённые генерации с непустым текстом. «Верно» — точное совпадение с последовательностью из 20 чисел через пробел. Оба счётчика показаны относительно числа попыток.</p>
+      <p>Отсчёт идёт от начала запроса к провайдеру или к пулу. TTFS — первое событие SSE, TTFT — первый видимый текст, без роли и отдельных полей рассуждений. Полное время включает ожидание. Буферизация релея может задержать выдачу текста.</p>
+      <p>TPS — оценка токенов в секунду между первым и последним фрагментами, TPOT — миллисекунд на токен. Из выходных токенов вычитаем известные токены рассуждений и первый токен. Фрагмент может включать несколько токенов.</p>
+      <p>Прочерк означает, что данных нет. Для JSON нет TTFS и TTFT. Для одного фрагмента или ответа без расхода токенов нет TPS и TPOT.</p>
+      <p>Полосы сравнивают медианное полное время на общей шкале. P95 — значение, которое не превышают 95% замеров. При числе замеров меньше 20 это максимум.</p>
+    </details>
+  </section>
+  <section data-view="actions" hidden>
+    <div class="page"><h1>Действия</h1><p>Управление общим пулом и аккаунтами Xingchi</p></div>
+    <div class="columns even">
+      <article class="card block"><div class="heading"><h2><svg><use href="#server"/></svg>Управление пулом</h2><span id="pool-status" class="badge">Проверка</span></div>
+        <div class="action"><button class="primary" data-restart disabled><svg><use href="#refresh"/></svg><span>Управление пулом</span></button><p id="restart-help"></p></div>
+        <div class="action"><button id="ingest" disabled><svg><use href="#send"/></svg>Передать в пул</button><p>Сохранит аккаунты из авторегистрации в базе. После добавления пул перезапустится автоматически.</p></div>
+        <div class="action"><button id="stop" class="danger" disabled><svg><use href="#power"/></svg><span>Остановить пул и авторегистрацию</span></button><p id="stop-help">Панель останется доступной.</p></div>
+      </article>
+      <form class="card block" id="reg-form" method="post"><div class="heading"><h2><svg><use href="#tune"/></svg>Авторегистрация</h2><span class="badge" id="reg-status">Проверка</span></div>
+        <fieldset id="reg-fields" disabled>
+          <label for="count">Количество аккаунтов <small>От 1 до 40</small></label><input id="count" type="number" value="12" min="1" max="40" required>
+          <fieldset class="field"><legend>Параллельность</legend><div class="switch">
+            <label><input name="conc" type="radio" value="1"><span><b></b>1 поток</span></label>
+            <label><input name="conc" type="radio" value="2" checked><span><b></b>2 потока</span></label>
+          </div></fieldset>
+          <fieldset class="field"><legend>Пауза между регистрациями</legend><div class="range">
+            <label>От<input type="number" aria-label="Минимальная пауза в секундах" id="pmin" min="0" max="600" step="0.5" value="3" required>с</label>
+            <label>До<input type="number" aria-label="Максимальная пауза в секундах" id="pmax" min="0" max="600" step="0.5" value="8" required>с</label>
+          </div></fieldset>
+          <button id="reg" type="submit"><svg><use href="#play"/></svg><span>Запустить авторегистрацию</span></button>
+        </fieldset>
+      </form>
+    </div>
+    <div class="card block results" id="results" hidden><h2>Результаты команд</h2><ul id="result"></ul></div>
+  </section>
+  <section data-view="logs" hidden>
+    <div class="page"><h1>Журналы</h1><p>Последние 60 строк каждого процесса</p></div>
+    <article class="card block"><div class="log-tools"><div class="switch"><button data-log="pool" aria-pressed="true">Пул</button><button data-log="autoreg" aria-pressed="false">Авторегистрация</button></div><button id="freeze"><svg><use href="#pause"/></svg><span>Приостановить</span></button></div>
+      <label class="wrap-log"><input type="checkbox" id="wrap-log" checked>Переносить длинные строки</label>
+      <pre tabindex="0" id="log" aria-label="Содержимое журнала"></pre>
+    </article>
+  </section>
+</main>
+<footer class="wrap"><span>Xingchi Pool</span><span id="updated">Подключение…</span></footer>
+<dialog id="confirm" aria-labelledby="confirm-title"><form method="dialog"><h2 id="confirm-title"></h2><p id="confirm-body"></p><div class="row"><button value="cancel" autofocus>Отмена</button><button id="accept" value="yes" class="primary"></button></div></form></dialog>
+<div id="toast" role="status" hidden></div>
+</body>
+</html>

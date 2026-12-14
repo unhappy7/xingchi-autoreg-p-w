@@ -328,7 +328,7 @@ def _output_tool_calls(response: dict[str, Any]) -> list[dict[str, Any]]:
     return calls
 
 
-def _usage(response: dict[str, Any]) -> dict[str, int] | None:
+def _usage(response: dict[str, Any]) -> dict[str, Any] | None:
     usage = response.get("usage")
     if not isinstance(usage, dict):
         return None
@@ -339,11 +339,16 @@ def _usage(response: dict[str, Any]) -> dict[str, int] | None:
         return None
     if type(total) is not int:
         total = prompt + completion
-    return {
+    result: dict[str, Any] = {
         "prompt_tokens": prompt,
         "completion_tokens": completion,
         "total_tokens": total,
     }
+    details = usage.get("output_tokens_details")
+    reasoning = details.get("reasoning_tokens") if isinstance(details, dict) else None
+    if type(reasoning) is int and 0 <= reasoning <= completion:
+        result["completion_tokens_details"] = {"reasoning_tokens": reasoning}
+    return result
 
 
 def responses_to_chat(response: dict[str, Any], *, model: str) -> dict[str, Any]:
@@ -414,7 +419,7 @@ class StreamTranslator:
         self.refusal_emitted = False
 
     def _chunk(self, delta: dict[str, Any], finish: str | None = None,
-               usage: dict[str, int] | None = None) -> bytes:
+               usage: dict[str, Any] | None = None) -> bytes:
         payload: dict[str, Any] = {
             "id": self.response_id or f"chatcmpl-{self.created}",
             "object": "chat.completion.chunk",

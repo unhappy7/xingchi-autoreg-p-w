@@ -1,4 +1,4 @@
-"""Локальный OpenAI-совместимый пул-релей поверх ключей одной группы.
+"""Локальный OpenAI-совместимый пул Xingchi и импортированных провайдеров.
 
 Модуль читает снимок ключей из SQLite строго в режиме ``mode=ro``, поднимает
 ``ThreadingHTTPServer`` на loopback и пересылает ``/v1/*`` запросы в апстрим.
@@ -38,6 +38,8 @@ from urllib.request import (
 )
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from token_usage import UsageSample
+from provider_store import ProviderError, normalize_base_url, read_keys
 from xingchi_chat_bridge import (
     BridgeError,
     StreamTranslator,
@@ -128,13 +130,19 @@ class AccountKeys:
 
     email: str
     key_name: str
-    key: str
+    key: str = dataclasses.field(repr=False)
     group_id: int | None
     group: str
     base_url: str
     quota: int | float | None = None
     used: int | float | None = None
     status: str | None = None
+    # Только для записей отдельной таблицы провайдеров, никогда из state_json.
+    provider_models: tuple[str, ...] | None = None
+
+    @property
+    def external(self) -> bool:
+        return self.provider_models is not None
 
 
 @dataclasses.dataclass(slots=True)
@@ -366,23 +374,32 @@ def _choose(candidates: list[_Candidate], group: str) -> _Candidate | None:
     return active[0]
 
 
-def _read_rows(path: Path) -> list[tuple[str, str]]:
-    """Прочитать таблицу accounts через SQLite только для чтения."""
+def _read_rows(path: Path) -> tuple[list[tuple[str, str]], list[AccountKeys]]:
+    """Обе таблицы читаются из одного снимка SQLite."""
     uri = path.resolve().as_uri() + "?mode=ro"
     try:
         connection = sqlite3.connect(uri, uri=True, timeout=5.0)
     except sqlite3.Error:
         raise PoolError("Не удалось открыть SQLite-базу только для чтения.") from None
     try:
+        connection.execute("BEGIN")
         rows = connection.execute(
             "SELECT email, state_json FROM accounts "
             "ORDER BY email COLLATE NOCASE, email"
         ).fetchall()
+        providers = [
+            AccountKeys(email=f"provider-{row_id}@local", key_name=f"provider-{row_id}",
+                        key=key, group_id=None, group="openai", base_url=url,
+                        provider_models=models)
+            for row_id, url, key, models in read_keys(connection)
+        ]
+    except ProviderError as exc:
+        raise PoolError(str(exc)) from None
     except sqlite3.Error:
-        raise PoolError("В базе нет доступной таблицы accounts.") from None
+        raise PoolError("Не удалось прочитать аккаунты и провайдеров из SQLite.") from None
     finally:
         connection.close()
-    return [(str(row[0]), str(row[1])) for row in rows]
+    return [(str(row[0]), str(row[1])) for row in rows], providers
 
 
 def load_pool(db_path: str | Path, *, group: str = DEFAULT_GROUP) -> Pool:
@@ -409,7 +426,7 @@ def load_pool(db_path: str | Path, *, group: str = DEFAULT_GROUP) -> Pool:
     path = Path(db_path)
     if not path.is_file():
         raise PoolError("Файл базы не найден.")
-    rows = _read_rows(path)
+    rows, providers = _read_rows(path)
     accounts: list[AccountKeys] = []
     models: set[str] = set()
     valid_emails: set[str] = set()
@@ -460,6 +477,12 @@ def load_pool(db_path: str | Path, *, group: str = DEFAULT_GROUP) -> Pool:
         )
         resolved.add(identity)
     accounts.sort(key=lambda item: item.email.casefold())
+    existing = {(account.base_url, account.key) for account in accounts}
+    for account in providers:
+        if (account.base_url, account.key) in existing:
+            continue
+        accounts.append(account)
+        models.update(account.provider_models or ())
     return Pool(
         accounts=accounts,
         model_catalog=sorted(models) if models else None,
@@ -697,15 +720,11 @@ def _probe_account(account: AccountKeys, proxy: str | None, timeout: float,
 
 def probe_pool(pool: Pool, *, proxy: str | None = None, workers: int = 8,
                timeout: float = PROBE_TIMEOUT) -> ProbeResult:
-    """Проверить все ключи пула через GET {base_url}/models.
-
-    2xx — ключ живой; 401/403 — сразу исключить; сетевая ошибка или иной
-    статус — один повтор, затем исключить. В лог уходят только маска email,
-    группа и статус.
-    """
+    """Проверить ключи Xingchi. У внешних провайдеров /models необязателен."""
     for account in pool.accounts:
         _validate_account_base(account)
-    accounts = list(pool.accounts)
+    accounts = [account for account in pool.accounts if not account.external]
+    providers = [account for account in pool.accounts if account.external]
     outcomes: dict[int, tuple[bool, str]] = {}
     if accounts:
         limit = max(1, min(workers, len(accounts)))
@@ -732,13 +751,57 @@ def probe_pool(pool: Pool, *, proxy: str | None = None, workers: int = 8,
         )
     return ProbeResult(
         pool=Pool(
-            accounts=live,
+            accounts=live + providers,
             model_catalog=pool.model_catalog,
             skipped=pool.skipped,
         ),
         probed=len(accounts),
         skipped=len(accounts) - len(live),
     )
+
+
+class StreamUsage:
+    """Читать SSE параллельно с пересылкой исходных байтов, ограничивая размер события."""
+
+    LIMIT = 4 * 1024 * 1024
+
+    def __init__(self, sample: UsageSample) -> None:
+        self.sample = sample
+        self.partial = bytearray()
+        self.event = bytearray()
+        self.skip = False
+        self.failed = False
+
+    def feed(self, chunk: bytes) -> None:
+        self.partial.extend(chunk)
+        start = 0
+        while (end := self.partial.find(b"\n", start)) >= 0:
+            line = self.partial[start:end].rstrip(b"\r")
+            start = end + 1
+            if not line:
+                if self.event and not self.skip:
+                    self._observe()
+                self.event.clear()
+                self.skip = False
+            elif not self.skip and line.startswith(b"data:"):
+                if len(line) + len(self.event) > self.LIMIT:
+                    self.skip = True
+                else:
+                    self.event.extend(line[5:].lstrip() + b"\n")
+        del self.partial[:start]
+        if len(self.partial) > self.LIMIT:
+            self.partial.clear()
+            self.skip = True
+
+    def _observe(self) -> None:
+        try:
+            data = json.loads(self.event)
+        except (ValueError, RecursionError):
+            return
+        if isinstance(data, dict):
+            if data.get("type") in ("response.failed", "error") or data.get("error"):
+                self.failed = True
+            self.sample.stream(data)
 
 
 class PoolHandler(BaseHTTPRequestHandler):
@@ -797,6 +860,12 @@ class PoolHandler(BaseHTTPRequestHandler):
         started = time.perf_counter()
         self._headers_sent = False
         path = urlsplit(self.path).path or "/"
+        self.usage = None
+        if self.server.usage_path and self.command == "POST" and path.rstrip("/") in {
+            "/v1/chat/completions", "/v1/completions", "/v1/responses", "/v1/embeddings",
+            "/v1/images/generations", "/v1/audio/speech", "/v1/messages", "/v1/moderations",
+        }:
+            self.usage = UsageSample()
         account_tag = "-"
         status: int | None = None
         try:
@@ -831,6 +900,11 @@ class PoolHandler(BaseHTTPRequestHandler):
                     status = 502
                     self.close_connection = True
         finally:
+            if self.usage is not None and status is not None and 200 <= status < 300:
+                try:
+                    self.usage.save(self.server.usage_path)
+                except (OSError, sqlite3.Error, OverflowError):
+                    print("Не удалось сохранить статистику токенов.", file=sys.stderr)
             elapsed = (time.perf_counter() - started) * 1000
             shown = status if status is not None else 499
             print(
@@ -864,6 +938,8 @@ class PoolHandler(BaseHTTPRequestHandler):
                 "probed": self.server.probed,
                 "skipped": self.server.skipped,
                 "model": self.server.model,
+                **({"usage_enabled": True} if self.server.usage_path else {}),
+                **({"models": self.server.models} if self.server.external_indices else {}),
             },
         )
 
@@ -876,14 +952,32 @@ class PoolHandler(BaseHTTPRequestHandler):
                 "object": "list",
                 "data": [
                     {
-                        "id": self.server.model,
+                        "id": model,
                         "object": "model",
                         "created": int(time.time()),
                         "owned_by": "xingchi-pool",
                     }
+                    for model in self.server.models
                 ],
             },
         )
+
+    def _prepare_responses(self, payload: dict[str, Any], *, from_chat: bool) -> dict[str, Any]:
+        """Склеивать историю Xingchi после преобразования сообщений в input."""
+        if from_chat:
+            payload = chat_to_responses(payload)
+        if not self.server.merge:
+            return payload
+        merged, stats = merge_responses(
+            payload, keep_recent=self.server.merge_keep_recent,
+            max_items=self.server.merge_max_items, cache_stride=self.server.merge_stride,
+        )
+        source = "chat" if from_chat else "responses"
+        print(
+            f"merge {source} original={stats['original']} sent={stats['sent']} "
+            f"collapsed={stats['collapsed']}", file=sys.stderr, flush=True,
+        )
+        return merged
 
     def _relay(self) -> tuple[int, str]:
         if not self._authorized():
@@ -893,52 +987,59 @@ class PoolHandler(BaseHTTPRequestHandler):
         except _BodyError as exc:
             return self._json_error(400, str(exc), "invalid_request_error"), "-"
         path = (urlsplit(self.path).path or "/").rstrip("/") or "/"
-        bridge_payload: dict[str, Any] | None = None
-        relay_body = body
-        if self.server.merge and path == "/v1/responses":
+        if not self.server.pool.accounts:
+            return self._json_error(503, "Пул пуст.", "service_unavailable"), "-"
+        bridge = path == "/v1/chat/completions" and self.server.chat_bridge
+        merge = path == "/v1/responses" and self.server.merge
+        claude = path == "/v1/messages" and self.server.claude_base_url
+        mixed = bool(self.server.external_indices)
+        routed = mixed and self.command == "POST" and path in {
+            "/v1/chat/completions", "/v1/responses", "/v1/completions", "/v1/embeddings",
+            "/v1/images/generations", "/v1/audio/speech", "/v1/moderations",
+        }
+        payload = {}
+        if routed or bridge or merge or claude:
             try:
                 payload = json.loads(body or b"{}")
                 if not isinstance(payload, dict):
-                    raise ValueError("Тело должно быть JSON-объектом.")
-            except ValueError as exc:
-                return self._json_error(400, str(exc), "invalid_request_error"), "-"
-            payload, stats = merge_responses(
-                payload,
-                keep_recent=self.server.merge_keep_recent,
-                max_items=self.server.merge_max_items,
-                cache_stride=self.server.merge_stride,
-            )
-            relay_body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-            print(
-                f"merge responses original={stats['original']} sent={stats['sent']} "
-                f"collapsed={stats['collapsed']}",
-                file=sys.stderr, flush=True,
-            )
-        if (
-            self.server.merge
-            and self.server.claude_base_url
-            and path == "/v1/messages"
-        ):
+                    raise ValueError
+            except (ValueError, RecursionError):
+                return self._json_error(400, "Ожидается JSON-объект.", "invalid_request_error"), "-"
+
+        if self.usage is not None and path in {'/v1/chat/completions', '/v1/responses', '/v1/completions', '/v1/messages'}:
+            requested = payload.get('model')
+            if not payload and body:
+                try:
+                    parsed = json.loads(body)
+                    requested = parsed.get('model') if isinstance(parsed, dict) else None
+                except (ValueError, RecursionError):
+                    pass
+            if isinstance(requested, str) and requested in self.server.models:
+                self.usage.model = requested
+
+        # Запросы без однозначной привязки к модели остаются на стороне Xingchi.
+        tried = self.server.external_indices.copy()
+        if routed:
+            name = payload.get("model")
+            if not isinstance(name, str) or not name.strip():
+                return self._json_error(400, "Укажите model.", "invalid_request_error"), "-"
+            eligible = self.server.routes.get(name)
+            if not eligible:
+                return self._json_error(404, "Модели нет в пуле.", "invalid_request_error",
+                                        code="model_not_found"), "-"
+            tried = set(range(len(self.server.pool.accounts))) - eligible
+        elif len(tried) == len(self.server.pool.accounts):
+            return self._json_error(404, "Для маршрута нет провайдера.", "not_found"), "-"
+        if claude:
+            return self._forward_claude(payload), "-"
+
+        bridge_payload = None
+        if bridge and not mixed:
             try:
-                claude_payload = json.loads(body or b"{}")
-                if not isinstance(claude_payload, dict):
-                    raise ValueError("Тело должно быть JSON-объектом.")
-            except ValueError as exc:
-                return self._json_error(400, str(exc), "invalid_request_error"), "-"
-            return self._forward_claude(claude_payload), "-"
-        if path == "/v1/chat/completions" and self.server.chat_bridge:
-            try:
-                payload = json.loads(body or b"{}")
-                bridge_payload = chat_to_responses(payload)
+                bridge_payload = self._prepare_responses(payload, from_chat=True)
             except (ValueError, BridgeError) as exc:
                 return self._json_error(400, str(exc), "invalid_request_error"), "-"
-        if not self.server.pool.accounts:
-            return self._json_error(
-                503, "Пул пуст: нет аккаунтов с ключом выбранной группы.",
-                "service_unavailable",
-            ), "-"
-        attempts = self.server.retries + 1 if bridge_payload is not None else 1
-        tried: set[int] = set()
+        attempts = self.server.retries + 1 if bridge else 1
         last_failure: _UpstreamFailure | None = None
         last_tag = "-"
         for _ in range(attempts):
@@ -958,11 +1059,21 @@ class PoolHandler(BaseHTTPRequestHandler):
                 ), "-"
             tried.add(index)
             account = self.server.pool.accounts[index]
-            last_tag = mask_email(account.email)
+            last_tag = account.key_name if account.external else mask_email(account.email)
             try:
-                if bridge_payload is not None:
+                if account.external:
+                    return self._forward(account, body), last_tag
+                if bridge:
+                    if bridge_payload is None:
+                        try:
+                            bridge_payload = self._prepare_responses(payload, from_chat=True)
+                        except (ValueError, BridgeError) as exc:
+                            return self._json_error(400, str(exc), "invalid_request_error"), last_tag
                     return self._forward_chat(account, bridge_payload), last_tag
-                return self._forward(account, relay_body), last_tag
+                if merge:
+                    merged = self._prepare_responses(payload, from_chat=False)
+                    body = json.dumps(merged, ensure_ascii=False).encode("utf-8")
+                return self._forward(account, body), last_tag
             except _UpstreamFailure as exc:
                 last_failure = exc
                 if exc.status in (401, 403):
@@ -1001,18 +1112,26 @@ class PoolHandler(BaseHTTPRequestHandler):
         return b"".join(chunks)
 
     def _forward(self, account: AccountKeys, body: bytes) -> int:
-        url = _join_url(account.base_url, self.path)
         headers: dict[str, str] = {}
-        for name, value in self.headers.items():
-            if name.casefold() in _HOP_BY_HOP:
-                continue
-            headers[name] = value
-        if self.server.originator and not any(
-            name.casefold() == "originator" and value.strip()
-            for name, value in self.headers.items()
-        ):
-            # XingchiAPI принимает Responses только с Codex Originator.
-            headers["Originator"] = self.server.originator
+        if account.external:
+            # Base URL уже содержит версию API и, возможно, префикс провайдера.
+            parts = urlsplit(self.path)
+            url = account.base_url + parts.path.removeprefix("/v1")
+            if parts.query:
+                url += "?" + parts.query
+            for name in ("Content-Type", "Accept", "Accept-Encoding", "Idempotency-Key"):
+                if self.headers.get(name):
+                    headers[name] = self.headers[name]
+        else:
+            url = _join_url(account.base_url, self.path)
+            for name, value in self.headers.items():
+                if name.casefold() not in _HOP_BY_HOP:
+                    headers[name] = value
+            if self.server.originator and not self.headers.get("Originator", "").strip():
+                headers["Originator"] = self.server.originator
+        if self.usage is not None:
+            headers = {k: v for k, v in headers.items() if k.lower() != "accept-encoding"}
+            headers["Accept-Encoding"] = "identity"
         headers["Authorization"] = f"Bearer {account.key}"
         data = body if body or self.command not in ("GET", "HEAD", "OPTIONS") else None
         request = Request(url, data=data, headers=headers, method=self.command)
@@ -1103,7 +1222,10 @@ class PoolHandler(BaseHTTPRequestHandler):
                     "application/json", None, {},
                 ) from None
             try:
-                translated = responses_to_chat(json.loads(raw), model=model)
+                response_data = json.loads(raw)
+                translated = responses_to_chat(response_data, model=model)
+                if self.usage is not None:
+                    self.usage.observe(response_data)
             except (ValueError, BridgeError):
                 raise _UpstreamFailure(
                     502,
@@ -1124,7 +1246,7 @@ class PoolHandler(BaseHTTPRequestHandler):
     def _forward_claude(self, body: dict[str, Any]) -> int:
         """Проксировать /v1/messages (Claude) на отдельный upstream."""
         payload, stats = merge_messages(
-            payload,
+            body,
             keep_recent=self.server.merge_keep_recent,
             max_items=self.server.merge_max_items,
             cache_stride=self.server.merge_stride,
@@ -1136,7 +1258,7 @@ class PoolHandler(BaseHTTPRequestHandler):
         )
         scheduler = self.server.scheduler
         try:
-            index = scheduler.acquire(self.server.queue_timeout)
+            index = scheduler.acquire(self.server.queue_timeout, exclude=self.server.external_indices)
         except QueueTimeoutError:
             return self._json_error(
                 429, "Все слоты пула заняты; повторите запрос позже.",
@@ -1345,6 +1467,8 @@ class PoolHandler(BaseHTTPRequestHandler):
                 event = parse_sse_data(item)
                 if event is None:
                     continue
+                if self.usage is not None:
+                    self.usage.stream(event)
                 for chunk in translator.feed(event):
                     write(chunk)
                 if translator.finished:
@@ -1358,6 +1482,8 @@ class PoolHandler(BaseHTTPRequestHandler):
             except Exception:
                 pass
             thread.join(timeout=1.0)
+        if failed or not translator.finished or event.get("type") not in ("response.completed", "response.incomplete"):
+            self.usage = None
         if failed:
             for chunk in translator.abort("Upstream stream interrupted"):
                 write(chunk)
@@ -1405,11 +1531,14 @@ class PoolHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self._headers_sent = True
         self.wfile.flush()
+        monitor = StreamUsage(self.usage) if self.usage is not None and encoding in (None, "identity") else None
         read1 = getattr(response, "read1", None)
         while True:
             chunk = read1(8192) if read1 is not None else response.read(8192)
             if not chunk:
                 break
+            if monitor:
+                monitor.feed(chunk)
             if chunked:
                 self.wfile.write(f"{len(chunk):X}\r\n".encode("ascii"))
                 self.wfile.write(chunk)
@@ -1417,6 +1546,10 @@ class PoolHandler(BaseHTTPRequestHandler):
             else:
                 self.wfile.write(chunk)
             self.wfile.flush()
+        if monitor:
+            monitor.feed(b"\n\n")
+            if monitor.failed:
+                self.usage = None
         if chunked:
             self.wfile.write(b"0\r\n\r\n")
             self.wfile.flush()
@@ -1424,6 +1557,12 @@ class PoolHandler(BaseHTTPRequestHandler):
     def _send_buffered(self, status: int, payload: bytes, content_type: str | None,
                        encoding: str | None,
                        headers: dict[str, str] | None = None) -> None:
+        if (self.usage is not None and 200 <= status < 300 and encoding in (None, "identity")
+                and b'"usage"' in payload):
+            try:
+                self.usage.observe(json.loads(payload))
+            except (ValueError, RecursionError):
+                pass
         self.send_response(status)
         if content_type:
             self.send_header("Content-Type", content_type)
@@ -1502,8 +1641,15 @@ class PoolHTTPServer(ThreadingHTTPServer):
         skipped: int = 0,
     ) -> None:
         self.pool = pool
+        self.usage_path: Path | None = None
         self.per_account = per_account
-        self.model = model
+        self.external_indices = {i for i, a in enumerate(pool.accounts) if a.external}
+        self.routes: dict[str, set[int]] = {}
+        for index, account in enumerate(pool.accounts):
+            for name in account.provider_models or (model,):
+                self.routes.setdefault(name, set()).add(index)
+        self.models = list(self.routes) or [model]
+        self.model = self.models[0]
         self.originator = originator
         self.chat_bridge = chat_bridge
         self.retries = retries
@@ -1524,7 +1670,14 @@ class PoolHTTPServer(ThreadingHTTPServer):
 
 
 def _validate_account_base(account: AccountKeys) -> None:
-    """Не отправлять ключи на произвольный host из подменённого state_json."""
+    """Только явный импорт может задавать сторонний адрес, не state_json."""
+    if account.external:
+        try:
+            if not account.provider_models or normalize_base_url(account.base_url) != account.base_url:
+                raise PoolError("Проверьте адрес и модели провайдера.")
+        except ProviderError as exc:
+            raise PoolError(str(exc)) from None
+        return
     try:
         parts = urlsplit(account.base_url)
         port = parts.port
@@ -1567,6 +1720,7 @@ def create_server(
     claude_base_url: str | None = None,
     probed: int = 0,
     skipped: int = 0,
+    usage_path: Path | None = None,
 ) -> PoolHTTPServer:
     """Создать (не запустить) сервер пула."""
     if merge and not 1 <= merge_keep_recent < merge_max_items:
@@ -1601,7 +1755,7 @@ def create_server(
         _validate_account_base(account)
     if proxy is not None:
         proxy = _valid_proxy(proxy)
-    return PoolHTTPServer(
+    server = PoolHTTPServer(
         (host, port),
         pool,
         per_account=per_account,
@@ -1621,6 +1775,8 @@ def create_server(
         probed=probed,
         skipped=skipped,
     )
+    server.usage_path = usage_path
+    return server
 
 
 def export_csv(pool: Pool, path: str | Path) -> int:
@@ -1679,11 +1835,16 @@ def _chmod_private(path: Path) -> None:
 def _print_pool(pool: Pool, *, group: str, per_account: int, model: str) -> None:
     """Напечатать сводку пула; только маски ключей."""
     slots = len(pool.accounts) * per_account
+    external_count = sum(account.external for account in pool.accounts)
     print(
-        f"Группа: {group}; аккаунтов: {len(pool.accounts)}; "
-        f"слотов: {slots}; модель: {model}"
+        f"Группа: {group}; аккаунтов: {len(pool.accounts) - external_count}; "
+        f"внешних ключей: {external_count}; слотов: {slots}"
     )
+    if len(pool.accounts) > external_count:
+        print(f"Модель Xingchi: {model}")
     for account in pool.accounts:
+        if account.external:
+            continue
         group_text = account.group or "-"
         group_id = "-" if account.group_id is None else account.group_id
         print(
@@ -1748,7 +1909,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--per-account", type=_positive_int, default=10,
                         help="Слотов на аккаунт; сайт блокирует при >10.")
     parser.add_argument("--model", default=DEFAULT_MODEL,
-                        help="Единая модель, которую отдаёт /v1/models.")
+                        help="Модель Xingchi в общем каталоге /v1/models.")
     parser.add_argument("--originator", default=DEFAULT_ORIGINATOR,
                         help="Originator для /v1/responses (Codex); пусто — не добавлять.")
     parser.add_argument("--chat-bridge", action=argparse.BooleanOptionalAction,
@@ -1875,7 +2036,7 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 5
-        print(f"Проверка ключей: живо {len(pool.accounts)}, исключено {probe_skipped}.")
+        print(f"Проверка ключей Xingchi: живо {probed - probe_skipped}, исключено {probe_skipped}.")
     else:
         print("Проверка ключей отключена (--no-probe).")
     if args.per_account > 10:
@@ -1889,6 +2050,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         server = create_server(
             pool,
+            usage_path=Path(args.db).resolve().with_name("usage.sqlite3"),
             host=args.host,
             port=args.port,
             per_account=args.per_account,

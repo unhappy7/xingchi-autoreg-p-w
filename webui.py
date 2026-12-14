@@ -2,19 +2,22 @@
 
   ./venv/bin/python -B webui.py [--port 8795]
 
-GET читает снимки из памяти. POST ставит команды в очередь.
+GET читает снимки из памяти. Импорт провайдера выполняется в потоке запроса,
+серия замеров — в фоновом потоке, остальные POST ставят команды в очередь.
 Пул запускается только по явной команде перезапуска.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import http.client
 import json
 import logging
 import os
 import queue
 import re
+import secrets
 import select
 import signal
 import socket
@@ -24,11 +27,19 @@ import threading
 import time
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from itertools import product
 from pathlib import Path
 from urllib.parse import parse_qs
 
+from pool.model_probe import PATHS as SCAN_PATHS, DirectTarget, ProbeError, probe, summarize
+from pool.token_usage import summary as usage_summary
+from pool.provider_catalog import discover_models
+from pool.provider_store import ProviderError, import_keys, summary
+
 HERE = Path(__file__).resolve().parent
 DATA = HERE / "data"
+MAX_IMPORT_BYTES = 5 * 1024 * 1024
+MAX_CATALOG_BYTES = 8 * 1024 * 1024
 PYTHON = HERE / "venv/bin/python"
 POOL_PORT = 8799
 PROXY = "http://127.0.0.1:7890"
@@ -45,7 +56,10 @@ def pool_get(path: str) -> tuple[dict, str]:
             with conn.getresponse() as response:
                 if response.status != 200:
                     return {}, f"GET {path} · HTTP {response.status}"
-                data = json.loads(response.read(65536))
+                raw = response.read(MAX_CATALOG_BYTES + 1)
+                if len(raw) > MAX_CATALOG_BYTES:
+                    return {}, f"GET {path} · слишком большой ответ"
+                data = json.loads(raw)
                 if isinstance(data, dict):
                     return data, ""
     except TimeoutError:
@@ -64,15 +78,16 @@ def pool_status() -> dict:
     return data
 
 
-def check_catalog(model: str) -> str:
+def check_catalog(models: list[str]) -> str:
     catalog, error = pool_get("/v1/models")
     if error:
         return error
     items = catalog.get("data")
     if not isinstance(items, list):
         return "GET /v1/models · некорректный каталог"
-    if not model or not any(isinstance(m, dict) and m.get("id") == model for m in items):
-        return "Модель из /health отсутствует в /v1/models"
+    ids = {m["id"] for m in items if isinstance(m, dict) and isinstance(m.get("id"), str)}
+    if not models or not ids.issuperset(models):
+        return "Каталог /v1/models не содержит все модели из /health"
     return ""
 
 
@@ -189,10 +204,17 @@ class Panel:
         self.catalog_error = ""
         self.proxy = proxy_status(self.pids["pool"])
         self.db = {"accounts": None, "new_today": None}
+        self.usage = None
+        self.providers = None
+        self.providers_lock = threading.Lock()
         self.logs = dict.fromkeys(LOGS, "")
+        self.scan = {"id": None, "running": False, "cancelled": False, "total": 0,
+                     "current": None, "samples": [], "error": ""}
+        self.scan_cancel = threading.Event()
 
     def start(self):
-        for interval, update in ((3, self.refresh_pool), (1, self.refresh_local)):
+        for interval, update in ((3, self.refresh_pool), (1, self.refresh_local),
+                                 (15, self.refresh_providers)):
             threading.Thread(target=self.periodic, args=(interval, update), daemon=True).start()
         threading.Thread(target=self.control, daemon=True).start()
 
@@ -214,9 +236,11 @@ class Panel:
     def refresh_pool(self):
         pool = pool_status()
         if pool.get("status") == "ok":
-            target = (self.pids["pool"], pool.get("model"))
+            models = pool.get("models") or [pool.get("model")]
+            pool["models"] = [m for m in models if isinstance(m, str) and m] if isinstance(models, list) else []
+            target = (self.pids["pool"], tuple(pool["models"]))
             if target != self.catalog_target or time.monotonic() >= self.catalog_deadline:
-                self.catalog_error = check_catalog(pool.get("model"))
+                self.catalog_error = check_catalog(pool["models"])
                 self.catalog_target = target
                 self.catalog_deadline = time.monotonic() + (3 if self.catalog_error else 30)
             pool["catalog_error"] = self.catalog_error
@@ -228,11 +252,128 @@ class Panel:
     def refresh_local(self):
         self.logs = {name: tail(path) for name, path in LOGS.items()}
         self.db = accounts_stats()
+        try:
+            self.usage = usage_summary(DATA / "usage.sqlite3")
+        except (OSError, sqlite3.Error):
+            self.usage = None
+
+    def refresh_providers(self):
+        # Периодическое чтение и обновление после импорта публикуем по порядку.
+        with self.providers_lock:
+            db = DATA / "client.sqlite3"
+            try:
+                rows = summary(db) if db.exists() else []
+                self.providers = [{k: row[k] for k in ("base_url", "count", "models")}
+                                  for row in rows]
+            except (ProviderError, sqlite3.Error, OSError):
+                self.providers = None
 
     def state(self):
         with self.lock:
-            return {"pool": self.pool, "db": self.db, "procs": self.pids.copy(),
-                    "pending": sorted(self.pending), "results": self.results.copy()}
+            return {"pool": self.pool, "db": self.db, "providers": self.providers, "usage": self.usage,
+                    "procs": self.pids.copy(), "pending": sorted(self.pending),
+                    "results": self.results.copy()}
+
+    def scan_state(self):
+        with self.lock:
+            snapshot = {**self.scan, "samples": self.scan["samples"].copy()}
+        snapshot["summary"] = summarize(snapshot["samples"])
+        return snapshot
+
+    @staticmethod
+    def scan_models(opts):
+        if opts.keys() - {"protocol"} != {"base_url", "api_key"}:
+            return {"error": "Укажите Base URL и один API-ключ"}, 400
+        protocol = opts.get("protocol", "openai")
+        if protocol not in ("openai", "anthropic", "gemini"):
+            return {"error": "Неизвестный протокол API"}, 400
+        try:
+            return {"models": DirectTarget(opts["base_url"], opts["api_key"], protocol).models()}, 200
+        except ProbeError as exc:
+            return {"error": str(exc)}, 400
+
+    def start_scan(self, opts):
+        models, api, repeats = (opts.get(k) for k in ("models", "api", "repeats"))
+        fields = {"models", "api", "repeats"}
+        direct = opts.keys() - {"protocol"} == fields | {"base_url", "api_key"}
+        protocol = opts.get("protocol", "openai")
+        if protocol not in ("openai", "anthropic", "gemini"):
+            return {"error": "Неизвестный протокол API"}, 400
+        allowed = (*SCAN_PATHS, "both") if protocol == "openai" else (protocol,)
+        if ((not direct and opts.keys() != fields) or api not in allowed
+                or type(repeats) is not int or not 1 <= repeats <= 20):
+            return {"error": "Выберите API и от 1 до 20 повторов"}, 400
+        apis = list(SCAN_PATHS) if api == "both" else [api]
+        if (not isinstance(models, list) or not models
+                or not all(isinstance(m, str) and m for m in models)
+                or len(set(models)) != len(models)):
+            return {"error": "Выберите модели без повторов"}, 400
+        total = len(models) * len(apis) * repeats
+        if total > 500:
+            return {"error": "До 500 запросов за серию. Уменьшите выборку или число повторов"}, 400
+        # Каталог запрашиваем заново, чтобы не хранить привязку моделей к ключу.
+        target = POOL_PORT
+        if direct:
+            try:
+                target = DirectTarget(opts["base_url"], opts["api_key"], protocol)
+                if not set(models).issubset(target.models()):
+                    return {"error": "Список моделей изменился. Загрузите его заново"}, 400
+            except ProbeError as exc:
+                return {"error": str(exc)}, 400
+        else:
+            pool = self.pool
+            if pool.get("status") != "ok":
+                return {"error": "Пул недоступен"}, 503
+            if not set(models).issubset(pool.get("models", [])):
+                return {"error": "Выберите модели из каталога работающего пула"}, 400
+            if error := check_catalog(models):
+                return {"error": error}, 409
+        with self.lock:
+            if self.scan["running"] or (not direct and self.pending.intersection({"restart", "stop", "ingest"})):
+                return {"error": "Уже идёт проверка или смена состояния пула"}, 409
+            job = secrets.token_hex(8)
+            previous = self.scan, self.scan_cancel
+            self.scan_cancel = threading.Event()
+            # Только публичные параметры. Адрес и ключ живут в аргументе рабочего потока.
+            self.scan = {"models": models, "api": api, "repeats": repeats, "source": "direct" if direct else "pool",
+                         "protocol": protocol, "id": job, "total": total, "running": True, "cancelled": False,
+                         "current": None, "started": time.time(), "samples": [], "error": ""}
+            # По одному запросу, чередуя модели, чтобы замеры не конкурировали за слоты.
+            plan = product(range(1, repeats + 1), models, apis)
+            try:
+                threading.Thread(target=self.run_scan, args=(plan, target), daemon=True).start()
+            except (RuntimeError, OSError):
+                self.scan, self.scan_cancel = previous
+                return {"error": "Не удалось запустить проверку"}, 503
+        return {"id": job, "total": total}, 202
+
+    def stop_scan(self, opts):
+        with self.lock:
+            if not self.scan["running"] or opts != {"id": self.scan["id"]}:
+                return {"error": "Эта серия уже завершена"}, 409
+            self.scan_cancel.set()
+        return {"msg": "Остановка проверки"}, 202
+
+    def run_scan(self, plan, target):
+        cancel = self.scan_cancel
+        try:
+            for repeat, model, api in plan:
+                with self.lock:
+                    if cancel.is_set():
+                        break
+                    current = {"repeat": repeat, "model": model, "api": api, "started": time.time()}
+                    self.scan["current"] = current
+                result = probe(target, model, api, cancel)
+                with self.lock:
+                    if cancel.is_set():
+                        break  # Прерывание пользователем не считается ошибкой модели.
+                    self.scan["samples"].append({**current, **result})
+        except Exception:
+            with self.lock:
+                self.scan["error"] = "Внутренняя ошибка измерения. Серия прервана."
+        finally:
+            with self.lock:
+                self.scan.update(running=False, current=None, cancelled=cancel.is_set(), ended=time.time())
 
     def submit(self, action, opts):
         # Бронируем запуск до передачи команды рабочему потоку.
@@ -241,6 +382,8 @@ class Panel:
                 return {"error": "Авторег уже запущен или ожидает запуска"}, 409
             if action in self.pending or "stop" in self.pending:
                 return {"error": "Команда уже выполняется или идёт остановка"}, 409
+            if self.scan["running"] and self.scan["source"] == "pool" and action in ("stop", "restart", "ingest"):
+                self.scan_cancel.set()
             self.pending.add(action)
             self.results.pop(action, None)
             self.queue.put((action, opts))
@@ -364,149 +507,11 @@ class Panel:
             self.finish(action, message)
 
 
-PAGE = """<!doctype html><html lang="ru"><head><meta charset="utf-8">
-<title>xingchi · панель</title><meta name="viewport" content="width=device-width,initial-scale=1">
-<style>
-:root{color-scheme:dark;--bg:#0e0f1a;--card:#171827;--fg:#f7f5ff;--dim:#b1aac4;--acc:#cfbaff;--ok:#74dfc4;--bad:#ff93a4;--warn:#ffb48f}
-*{box-sizing:border-box}body{background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif;margin:0;padding:24px;max-width:980px;margin-inline:auto}
-h1{font-size:20px;margin:0 0 4px}.sub{color:var(--dim);font-size:12px;margin-bottom:20px}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin-bottom:20px}
-.card{background:var(--card);border:1px solid #30363d;border-radius:8px;padding:14px;overflow-wrap:anywhere}
-.card h2{margin:0 0 8px;font-size:12px;text-transform:uppercase;color:var(--dim);letter-spacing:.06em}
-.big{font-size:26px;font-weight:600}.ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}
-.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px}
-button{background:var(--card);color:var(--fg);border:1px solid #30363d;border-radius:6px;padding:8px 14px;cursor:pointer;font-size:13px}
-button:hover{border-color:var(--acc)}button.primary{background:var(--acc);border-color:var(--acc);color:#fff}
-button.danger{border-color:var(--bad);color:var(--bad)}button:disabled{opacity:.55;cursor:default}
-input{background:#0d1117;color:var(--fg);border:1px solid #30363d;border-radius:6px;padding:7px 10px;width:90px}
-pre{background:#010409;border:1px solid #30363d;border-radius:8px;padding:12px;max-height:300px;overflow:auto;font:12px/1.45 ui-monospace,monospace;white-space:pre-wrap;margin:8px 0 20px}
-#toast{position:fixed;bottom:16px;right:16px;background:var(--card);border:1px solid var(--acc);border-radius:8px;padding:10px 16px;display:none}
-.tabs{display:flex;gap:6px;margin-bottom:8px}.tab{cursor:pointer;padding:4px 12px;border-radius:6px;color:var(--dim)}
-.tab.on{background:var(--card);color:var(--fg);border:1px solid #30363d}
-#result{color:var(--dim);white-space:pre-line}
-.connection{margin-bottom:16px}.connection .row{justify-content:space-between;margin-bottom:10px}
-.connection h2{margin:0}.connection code{user-select:all;font-size:14px}
-.connection .endpoint{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.connection .endpoint button{margin-left:auto}.connection .sub{margin:6px 0 0}
-#catalog-status{font-size:13px}
-body{max-width:1120px;font-family:'IBM Plex Sans',system-ui,sans-serif}
-header{position:relative;isolation:isolate;overflow:hidden;background:#171429;padding:42px 32px;border-radius:22px 22px 0 0}
-header svg{position:absolute;right:0;top:0;width:78%;height:100%;z-index:-1;mask-image:linear-gradient(90deg,transparent,#000 48%)}
-.swifts{transform:translate(454px,76px)}
-@media(prefers-reduced-motion:no-preference){.swifts{animation:glide 4.8s ease-out forwards}.mist{animation:drift 4.8s ease-out forwards}}
-@keyframes glide{to{transform:translate(510px,57px)}}
-@keyframes drift{to{transform:translateX(-45px)}}
-h1{font:normal clamp(36px,5vw,60px)/1.15 'C059',Georgia,serif;letter-spacing:-.04em}
-header .sub{margin:0;color:#e5dcf3}
-.card{border-color:#303145;border-radius:16px;padding:20px}
-.connection{border-radius:0 0 22px 22px}
-.card h2{text-transform:none;letter-spacing:0;font-size:14px}
-.sub{font-size:14px}.big{font-size:32px;font-variant-numeric:tabular-nums}
-button.primary,button.primary:hover{background:#cfbaff;color:#211931}
-button:focus-visible,input:focus-visible{outline:2px solid var(--warn);outline-offset:3px}
-@media(max-width:680px){body{padding:12px}header{padding:130px 18px 18px}header svg{width:100%;height:165px;mask-image:linear-gradient(#000 56%,transparent)}.card{padding:15px}.connection .endpoint button{margin:0}.tabs{flex-wrap:wrap}input{max-width:100%}}
-</style></head><body>
-<header>__SUMMIT__<h1>Xingchi Pool</h1><div class="sub">Локальный релей :8799</div></header>
-<section class="card connection" aria-labelledby="connection-title">
- <div class="row"><h2 id="connection-title">Подключение · OpenAI Responses</h2><span id="catalog-status" role="status">Проверка каталога…</span></div>
- <div class="endpoint"><span>Base URL</span><code id="base-url">–</code>
- <button id="copy-url" onclick="copyUrl()" disabled>Скопировать URL</button></div>
- <div class="sub" id="connection-detail">Клиент добавляет /responses к базовому адресу.</div>
-</section>
-<div class="grid">
- <div class="card"><h2>Пул</h2><div class="big" id="pool-acc">–</div><div id="pool-detail" class="sub"></div></div>
- <div class="card"><h2>Аккаунтов в базе</h2><div class="big" id="db-acc">–</div><div class="sub" id="db-fresh"></div></div>
- <div class="card"><h2>Склейка истории</h2><div class="big" id="merge">–</div><div class="sub" id="merge-detail"></div></div>
- <div class="card"><h2>Процессы</h2><div id="procs"></div></div>
-</div>
-<div class="card" style="margin-bottom:20px"><h2>Действия</h2>
- <div class="row"><button id="reg" class="primary" onclick="reg()">▶ Авторег</button>
- <input id="count" type="number" aria-label="Количество аккаунтов" value="12" min="1" max="40" required> аккаунтов
- <select id="conc" aria-label="Параллельность" title="Параллельные регистрации (максимум 2 — Cloudflare режет больше)">
-  <option value="1">1 поток</option><option value="2" selected>2 потока</option></select>
- <span class="sub">пауза между аккаунтами, с:</span>
- <input id="pmin" type="number" aria-label="Пауза мин" value="3" min="0" max="600" step="0.5" style="width:70px"> –
- <input id="pmax" type="number" aria-label="Пауза макс" value="8" min="0" max="600" step="0.5" style="width:70px">
- <button id="ingest" onclick="api('ingest')">⇄ Ingest → пул</button></div>
- <div class="row"><button id="restart" onclick="api('pool/restart')">⟳ Пересобрать пул</button>
- <button id="stop" class="danger" onclick="api('stop')">■ Остановить авторег и пул</button></div>
- <div role="status" id="result"></div>
-</div>
-<div class="tabs">
- <button class="tab on" data-t="autoreg" onclick="tab('autoreg')">лог авторега</button>
- <button class="tab" data-t="pool" onclick="tab('pool')">лог пула</button>
-</div>
-<pre id="log">…</pre>
-<div id="toast" role="alert"></div>
-<script>
-let cur='autoreg', timer, version=0;
-const $=id=>document.getElementById(id);
-function toast(m){const t=$('toast');t.textContent=m;t.style.display='block';clearTimeout(timer);timer=setTimeout(()=>t.style.display='none',3500)}
-async function copyUrl(){
- const url=$('base-url');
- try{await navigator.clipboard.writeText(url.textContent);toast('Base URL скопирован')}
- catch(e){window.getSelection().selectAllChildren(url);toast('Адрес выделен. Нажмите Ctrl+C')}
+PANEL_FILES = {
+    "/": ("index.html", "text/html"),
+    "/panel.css": ("panel.css", "text/css"),
+    "/panel.js": ("panel.js", "text/javascript"),
 }
-function showConnection(p){
- const live=p.status==='ok', problem=p.error||p.catalog_error;
- $('base-url').textContent=p.base_url||'–';
- $('copy-url').disabled=!p.base_url;
- $('catalog-status').textContent=problem||(live?'Модель есть в каталоге':'Проверка каталога…');
- $('catalog-status').className=problem?'bad':live?'ok':'warn';
- $('connection-detail').textContent=`${p.model||'Модель не определена'} · POST /v1/responses · GET /v1/models`;
-}
-async function request(url,opt){
- const r=await fetch(url,opt);const j=await r.json();
- if(!r.ok)throw new Error(j.error||r.statusText);
- return j;
-}
-async function api(path,body){
- const opt={method:'POST'};
- if(body){opt.headers={'Content-Type':'application/json'};opt.body=JSON.stringify(body)}
- try{toast((await request('/api/'+path,opt)).msg)}catch(e){toast(e.message)}
- refresh();
-}
-function reg(){
- if(!$('count').reportValidity()||!$('pmin').reportValidity()||!$('pmax').reportValidity())return;
- const pmin=+$('pmin').value||0,pmax=+$('pmax').value||0;
- if(pmax<pmin){toast('пауза-макс должна быть ≥ пауза-мин');return}
- api('reg',{count:$('count').valueAsNumber,conc:+$('conc').value,pause_min:pmin,pause_max:pmax});
-}
-function tab(t){
- cur=t;document.querySelectorAll('.tab').forEach(e=>e.classList.toggle('on',e.dataset.t===t));
- $('log').textContent='…';refresh();
-}
-async function refresh(){
- const v=++version;
- try{
-  const [h,px,lg]=await Promise.all([request('/api/state'),request('/api/proxy'),request('/api/log?name='+cur)]);
-  if(v!==version)return;
-  const p=h.pool, live=p.status==='ok';
-  showConnection(p);
-  $('pool-acc').textContent=live?p.accounts+' ключей':p.error?'нет связи':'проверка…';
-  $('pool-acc').className='big '+(live?(p.accounts?'ok':'warn'):'bad');
-  $('pool-detail').textContent=live?`слоты ${p.slots} · in-flight ${p.in_flight}`:'';
-  $('db-acc').textContent=h.db.accounts??'–';
-  $('db-fresh').textContent='сегодня: '+(h.db.new_today??'–');
-  const merge=live&&px.pid===h.procs.pool?px.merge:null;
-  $('merge').textContent=merge===null?'–':merge?'Включена':'Выключена';
-  $('merge').className='big '+(merge?'ok':'warn');
-  $('merge-detail').textContent=merge?`Порог ${px.max_items} элементов · сохраняются последние ${px.keep_recent}`:
-   (merge===null?'Нет данных о режиме релея':'История передаётся целиком');
-  $('procs').replaceChildren();
-  for(const [name,pid] of Object.entries(h.procs)){
-   const row=document.createElement('div');row.className=pid?'ok':'bad';
-   row.textContent=name+': '+(pid?'pid '+pid:'стоп');$('procs').append(row);
-  }
-  const labels={reg:'Запуск авторега',ingest:'Импорт',restart:'Перезапуск пула',stop:'Остановка'};
-  for(const id of Object.keys(labels))$(id).disabled=h.pending.includes(id)||h.pending.includes('stop')||(id==='reg'&&!!h.procs.autoreg);
-  $('result').textContent=[...h.pending.map(k=>labels[k]+'…'),...Object.values(h.results)].join('\\n');
-  const log=$('log'), text=lg.log||'(пусто)';
-  if(log.textContent!==text){const follow=log.scrollHeight-log.scrollTop-log.clientHeight<24;log.textContent=text;if(follow)log.scrollTop=log.scrollHeight}
- }catch(e){if(v===version)toast('Ошибка обновления: '+e.message)}
-}
-refresh();setInterval(refresh,2000);
-</script></body></html>""".replace("__SUMMIT__", (HERE / "summit.svg").read_text(encoding="utf-8"))
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -515,12 +520,21 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
-    def _send(self, body, kind, code=200):
+    def _send(self, body, kind, code=200, *, static=False):
         data = body.encode()
+        if static:
+            tag = '"' + hashlib.sha256(data).hexdigest() + '"'
+            if tag in self.headers.get('If-None-Match', '').split(', '):
+                code = 304
         self.send_response(code)
+        if static:
+            self.send_header('ETag', tag)
+        self.send_header('Cache-Control', 'private, no-cache' if static else 'no-store')
+        if code == 304:
+            self.end_headers()
+            return
         self.send_header("Content-Type", kind + "; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(data)
 
@@ -530,10 +544,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         panel = self.server.panel
         path, _, query = self.path.partition("?")
-        if path == "/":
-            self._send(PAGE, "text/html")
+        if path in PANEL_FILES:
+            filename, kind = PANEL_FILES[path]
+            self._send((HERE / "panel" / filename).read_text(encoding="utf-8"), kind, static=True)
         elif path == "/api/state":
             self._json(panel.state())
+        elif path == "/api/scan":
+            self._json(panel.scan_state())
         elif path == "/api/proxy":
             self._json(panel.proxy)
         elif path == "/api/log":
@@ -544,8 +561,79 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._json({"error": "not found"}, 404)
 
+    def _local_request(self) -> bool:
+        if self.client_address[0] not in ("127.0.0.1", "::1"):
+            return False
+        port = self.server.server_port
+        hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+        if port == 80:
+            hosts.update(("127.0.0.1", "localhost"))
+        host = self.headers.get("Host", "").lower()
+        if host not in hosts or len(self.headers.get_all("Host", [])) != 1:
+            return False
+        # У локальных клиентов без браузера оба заголовка могут отсутствовать.
+        origins = self.headers.get_all("Origin", [])
+        sites = self.headers.get_all("Sec-Fetch-Site", [])
+        return origins in ([], [f"http://{host}"]) and sites in ([], ["same-origin"])
+
+    def _local_json(self, path):
+        if not self._local_request():
+            return self._json({"error": "Недопустимый источник запроса"}, 403)
+        if (len(self.headers.get_all("Content-Type", [])) != 1
+                or self.headers.get_content_type() != "application/json"):
+            return self._json({"error": "Требуется application/json"}, 415)
+        lengths = self.headers.get_all("Content-Length", [])
+        if ("Transfer-Encoding" in self.headers or len(lengths) != 1
+                or not re.fullmatch(r"[0-9]{1,19}", lengths[0])):
+            return self._json({"error": "Некорректная длина запроса"}, 400)
+        size = int(lengths[0])
+        if size > MAX_IMPORT_BYTES:
+            return self._json({"error": "Размер запроса превышает 5 МиБ"}, 413)
+        if path.startswith("/api/scan/") and size > 131072:
+            return self._json({"error": "Слишком большой список моделей"}, 413)
+        try:
+            raw = self.rfile.read(size)
+            if len(raw) != size:
+                raise ValueError
+            body = json.loads(raw.decode("utf-8"))
+            if not isinstance(body, dict):
+                raise ValueError
+        except TimeoutError:
+            return self._json({"error": "Таймаут чтения запроса"}, 408)
+        except (OSError, ValueError, RecursionError):
+            return self._json({"error": "Ожидается объект JSON"}, 400)
+        if path == "/api/scan/models":
+            return self._json(*self.server.panel.scan_models(body))
+        if path == "/api/scan/start":
+            return self._json(*self.server.panel.start_scan(body))
+        if path == "/api/scan/stop":
+            return self._json(*self.server.panel.stop_scan(body))
+        return self._import_provider(body)
+
+    def _import_provider(self, body):
+        base_url, keys, models = body.get("base_url"), body.get("keys"), body.get("models", "")
+        if (body.keys() - {"base_url", "keys", "models"}
+                or not all(isinstance(v, str) for v in (base_url, keys, models))):
+            return self._json({"error": "Ожидается JSON со строками base_url, keys и models"}, 400)
+
+        # Тело и ключи остаются только в потоке запроса, вне очереди команд и снимков.
+        try:
+            result = import_keys(DATA / "client.sqlite3", base_url, keys, models,
+                                 discover=lambda url, key: discover_models(url, key, proxy=PROXY))
+        except ProviderError as exc:
+            return self._json({"error": str(exc)}, 400)
+        except (sqlite3.Error, OSError):
+            return self._json({"error": "Не удалось сохранить провайдера"}, 503)
+        except Exception:
+            return self._json({"error": "Не удалось выполнить импорт"}, 500)
+        self.server.panel.refresh_providers()
+        self._json({k: result[k] for k in ("added", "updated", "duplicates", "models", "base_url")})
+
     def do_POST(self):
-        action = ACTIONS.get(self.path.partition("?")[0])
+        path = self.path.partition("?")[0]
+        if path in ("/api/providers/import", "/api/scan/models", "/api/scan/start", "/api/scan/stop"):
+            return self._local_json(path)
+        action = ACTIONS.get(path)
         if not action:
             return self._json({"error": "not found"}, 404)
         origin = self.headers.get("Origin")
