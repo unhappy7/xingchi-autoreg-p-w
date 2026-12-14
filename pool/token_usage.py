@@ -81,21 +81,11 @@ class UsageSample:
         self.observe(event)
 
     def observe(self, data: object) -> None:
-        if not isinstance(data, dict):
-            return
-        with self._lock:
-            if self._saved:
-                return
-            if data.get("type") == "message_start":
-                data = data.get("message")
-            elif data.get("type") == "message_delta" and self._counts is not None:
-                usage = data.get("usage")
-                if isinstance(usage, dict) and "output_tokens" in usage:
-                    # Output is cumulative; only carry forward the input count.
-                    data = {"usage": {"input_tokens": self._counts[0], **usage}}
-            counts = _snapshot(data)
-            if counts is not None:
-                self._counts = counts
+        counts = _snapshot(data)
+        if counts is not None:
+            with self._lock:
+                if not self._saved:
+                    self._counts = counts
 
     def save(self, path: Path) -> None:
         """Commit once per sample. A failed write can be retried."""

@@ -31,6 +31,7 @@ from itertools import product
 from pathlib import Path
 from urllib.parse import parse_qs
 
+from autoreg.registration_info import aff_snapshot, log_line
 from pool.model_probe import PATHS as SCAN_PATHS, DirectTarget, ProbeError, probe, summarize
 from pool.token_usage import summary as usage_summary
 from pool.provider_catalog import discover_models
@@ -43,6 +44,8 @@ MAX_CATALOG_BYTES = 8 * 1024 * 1024
 PYTHON = HERE / "venv/bin/python"
 POOL_PORT = 8799
 PROXY = "http://127.0.0.1:7890"
+# Локальный merge-посредник перед Xingchi; пул пересылает ему запросы аккаунтов.
+MERGE_UPSTREAM = "http://127.0.0.1:18990/v1"
 LOGS = {"autoreg": DATA / "autoreg.log", "pool": DATA / "pool.log"}
 SCRIPTS = {"autoreg": HERE / "autoreg/autoreg.py", "pool": HERE / "pool/xingchi_pool.py"}
 ACTIONS = {"/api/reg": "reg", "/api/ingest": "ingest",
@@ -111,16 +114,28 @@ def proxy_status(pid: int | None) -> dict:
     return status
 
 
-def tail(path: Path, n: int = 60) -> str:
+def tail(path: Path, n: int = 60, *, registration: bool = False) -> str:
     try:
         with path.open("rb") as stream:
-            stream.seek(max(0, os.fstat(stream.fileno()).st_size - 65536))
+            offset = max(0, os.fstat(stream.fileno()).st_size - 65536)
+            partial = False
+            if registration and offset:
+                stream.seek(offset - 1)
+                partial = stream.read(1) != b"\n"
+            else:
+                stream.seek(offset)
             lines = stream.read(65536).decode(errors="replace").splitlines()
     except FileNotFoundError:
         return ""
     except OSError as exc:
         return f"Ошибка чтения лога: {exc.strerror}"
-    return re.sub(r"sk-[\w-]+", "sk-…", "\n".join(lines[-n:]))
+    if partial:
+        # The first fragment may lack the field name needed to mask a key.
+        lines = lines[1:]
+    lines = lines[-n:]
+    if registration:
+        return "\n".join(log_line(line) for line in lines)
+    return re.sub(r"sk-[\w-]+", "sk-…", "\n".join(lines))
 
 
 def accounts_stats() -> dict:
@@ -208,6 +223,7 @@ class Panel:
         self.providers = None
         self.providers_lock = threading.Lock()
         self.logs = dict.fromkeys(LOGS, "")
+        self.aff = None
         self.scan = {"id": None, "running": False, "cancelled": False, "total": 0,
                      "current": None, "samples": [], "error": ""}
         self.scan_cancel = threading.Event()
@@ -250,7 +266,8 @@ class Panel:
         self.pool = pool
 
     def refresh_local(self):
-        self.logs = {name: tail(path) for name, path in LOGS.items()}
+        self.aff = aff_snapshot(SCRIPTS["autoreg"].with_name(".env"))
+        self.logs = {name: tail(path, registration=name == "autoreg") for name, path in LOGS.items()}
         self.db = accounts_stats()
         try:
             self.usage = usage_summary(DATA / "usage.sqlite3")
@@ -271,7 +288,7 @@ class Panel:
     def state(self):
         with self.lock:
             return {"pool": self.pool, "db": self.db, "providers": self.providers, "usage": self.usage,
-                    "procs": self.pids.copy(), "pending": sorted(self.pending),
+                    "aff": self.aff, "procs": self.pids.copy(), "pending": sorted(self.pending),
                     "results": self.results.copy()}
 
     def scan_state(self):
@@ -477,7 +494,8 @@ class Panel:
                     return f"Порт {POOL_PORT} занят, запуск отменён"
             return self.spawn("pool", ["--db", DATA / "client.sqlite3", "--group", "3",
                                        "--model", "gpt-6.3-astra", "--proxy", PROXY,
-                                       "--port", str(POOL_PORT), "--probe", "--retries", "3", "--merge"])
+                                       "--port", str(POOL_PORT), "--probe", "--retries", "3", "--merge",
+                                       "--upstream", MERGE_UPSTREAM])
         if action == "stop":
             messages = []
             for name in SCRIPTS:

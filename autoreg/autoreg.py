@@ -17,26 +17,23 @@ import time
 import random
 import string
 import asyncio
+from runpy import run_path
 
 from camoufox.async_api import AsyncCamoufox
 
 ARGS = sys.argv[1:]
 HERE = os.path.dirname(os.path.abspath(__file__))
+# При запуске с -I каталог скрипта отсутствует в sys.path.
+_info = run_path(os.path.join(HERE, "registration_info.py"))
+key_label = _info["key_label"]
+error_label = _info["error_label"]
 
 
 def load_env(path: str):
     """Простой .env-парсер: KEY=VALUE, # комментарии, пустые значения пропускаются."""
-    if not os.path.exists(path):
-        return
-    with open(path, encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            k, v = line.split("=", 1)
-            k, v = k.strip(), v.strip().strip('"').strip("'")
-            if v and k not in os.environ:
-                os.environ[k] = v
+    for k, v in _info["file_settings"](path):
+        if k not in os.environ:
+            os.environ[k] = v
 
 
 load_env(os.path.join(HERE, ".env"))
@@ -56,11 +53,11 @@ COUNT = int(arg("count", os.environ.get("COUNT", "1")))
 CONC = max(1, min(2, int(arg("conc", os.environ.get("CONC", "1")))))
 PROXY = arg("proxy", os.environ.get("PROXY", "http://127.0.0.1:7890"))
 HEADLESS = bool(arg("headless", False)) or os.environ.get("HEADLESS") == "1"
-EMAIL_DOMAIN = arg("domain", os.environ.get("DOMAIN", "example.invalid"))
+EMAIL_DOMAIN = arg("domain", os.environ.get("DOMAIN", "gmail.com"))
 TS_WAIT = int(arg("ts-wait", "90"))
 PASSWORD_FIXED = arg("password", os.environ.get("PASSWORD") or None)
 GROUP_ID = int(arg("group", os.environ.get("GROUP", "0"))) or None
-AFF_CODE = arg("aff", os.environ.get("AFF_CODE", ""))
+AFF_CODE = arg("aff", os.environ.get("AFF_CODE", _info["DEFAULT_AFF"]))
 PAUSE_MIN = float(arg("pause-min", os.environ.get("PAUSE_MIN", "3")))
 PAUSE_MAX = float(arg("pause-max", os.environ.get("PAUSE_MAX", "8")))
 
@@ -265,22 +262,25 @@ async def register_one(idx: int) -> bool:
                 "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             }
             save(rec)
-            print(f"{tag} OK {email} key={api_key[:14] + '…' if api_key else 'MISSING(' + str(key.get('status')) + ')'} grp={key.get('gid')} bal={ci_amount} checkin={checkin['status']}")
+            print(_info["log_line"](
+                f"{tag} OK {key_label(api_key)} grp={key.get('gid')} bal={ci_amount} checkin={checkin['status']}"
+            ))
             return True
 
         except Exception as e:
-            save({"email": email, "password": password, "error": str(e)[:300],
+            reason = error_label(e)
+            save({"email": email, "password": password, "error": reason,
                   "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
             try:
                 await page.screenshot(path=os.path.join(HERE, f"fail_{int(time.time())}.png"), full_page=True)
             except Exception:
                 pass
-            print(f"{tag} FAIL {email} :: {str(e)[:160]}")
+            print(f"{tag} FAIL :: {reason}")
             return False
 
 
 async def main():
-    print(f"count={COUNT} conc={CONC} proxy={PROXY} domain={EMAIL_DOMAIN} aff={AFF_CODE or '-'}")
+    print(f"count={COUNT} conc={CONC}")
     queue = list(range(1, COUNT + 1))
     ok = 0
     lock = asyncio.Lock()

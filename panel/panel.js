@@ -119,7 +119,15 @@ function providers(rows) {
     item(list).append(url, info);
   }
 }
+function renderAff(aff) {
+  const sources = {environment: 'окружение панели', file: 'autoreg/.env', default: 'значение по умолчанию'};
+  const code = aff?.code;
+  set('aff-code', code === '' ? 'не задан' : code ?? (aff ? 'скрыт или недоступен' : '—'));
+  set('aff-source', sources[aff?.source] ?? (aff ? 'недоступен' : '—'));
+  $('aff-running').hidden = !aff || !state?.procs.autoreg;
+}
 function controls() {
+  renderAff(connected ? state?.aff : null);
   if (!state) return;
   const {pending, procs, pool} = state;
   const online = pool.status === 'ok';
@@ -449,6 +457,7 @@ $('freeze').onclick = () => pauseLog(!frozen);
 for (const button of all('[data-log]')) button.onclick = () => {
   if (logSource === button.dataset.log) return;
   logSource = button.dataset.log;
+  $('log-mask-note').hidden = logSource !== 'autoreg';
   for (const other of all('[data-log]')) other.setAttribute('aria-pressed', String(other === button));
   set('log','');
   pauseLog(false);

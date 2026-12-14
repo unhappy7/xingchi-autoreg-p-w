@@ -1111,19 +1111,32 @@ class PoolHandler(BaseHTTPRequestHandler):
             remaining -= len(chunk)
         return b"".join(chunks)
 
+    def _upstream(self, account: AccountKeys) -> tuple[str, OpenerDirector]:
+        """Куда и через какой opener отправить запрос аккаунта.
+
+        --upstream перенаправляет обычные аккаунты в локальный посредник
+        (например, merge-прокси) по прямому соединению, без HTTP-прокси.
+        Внешние провайдеры и проверка ключей остаются на своих адресах.
+        """
+        if account.external or not self.server.upstream_base:
+            return account.base_url, self.server.opener
+        return self.server.upstream_base, self.server.direct_opener
+
     def _forward(self, account: AccountKeys, body: bytes) -> int:
         headers: dict[str, str] = {}
+        base, opener = self._upstream(account)
         if account.external:
             # Base URL уже содержит версию API и, возможно, префикс провайдера.
             parts = urlsplit(self.path)
             url = account.base_url + parts.path.removeprefix("/v1")
             if parts.query:
                 url += "?" + parts.query
-            for name in ("Content-Type", "Accept", "Accept-Encoding", "Idempotency-Key"):
+            for name in ("Content-Type", "Accept", "Accept-Encoding", "Idempotency-Key",
+                         "User-Agent", "Originator", "Version"):
                 if self.headers.get(name):
                     headers[name] = self.headers[name]
         else:
-            url = _join_url(account.base_url, self.path)
+            url = _join_url(base, self.path)
             for name, value in self.headers.items():
                 if name.casefold() not in _HOP_BY_HOP:
                     headers[name] = value
@@ -1135,7 +1148,6 @@ class PoolHandler(BaseHTTPRequestHandler):
         headers["Authorization"] = f"Bearer {account.key}"
         data = body if body or self.command not in ("GET", "HEAD", "OPTIONS") else None
         request = Request(url, data=data, headers=headers, method=self.command)
-        opener: OpenerDirector = self.server.opener
         try:
             response = opener.open(request, timeout=self.server.upstream_timeout)
         except HTTPError as exc:
@@ -1161,7 +1173,8 @@ class PoolHandler(BaseHTTPRequestHandler):
         """Перевести Chat Completions в Responses и вернуть Chat-ответ."""
         stream = payload.get("stream") is True
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        url = _join_url(account.base_url, "/v1/responses")
+        base, opener = self._upstream(account)
+        url = _join_url(base, "/v1/responses")
         headers: dict[str, str] = {}
         for name, value in self.headers.items():
             if name.casefold() in _HOP_BY_HOP:
@@ -1179,7 +1192,6 @@ class PoolHandler(BaseHTTPRequestHandler):
         headers["Accept"] = "text/event-stream" if stream else "application/json"
         headers["Accept-Encoding"] = "identity"
         request = Request(url, data=body, headers=headers, method="POST")
-        opener: OpenerDirector = self.server.opener
         try:
             response = opener.open(request, timeout=self.server.upstream_timeout)
         except HTTPError as exc:
@@ -1637,6 +1649,7 @@ class PoolHTTPServer(ThreadingHTTPServer):
         merge_max_items: int = 90,
         merge_stride: int = 16,
         claude_base_url: str | None = None,
+        upstream_base: str | None = None,
         probed: int = 0,
         skipped: int = 0,
     ) -> None:
@@ -1658,6 +1671,7 @@ class PoolHTTPServer(ThreadingHTTPServer):
         self.merge_max_items = merge_max_items
         self.merge_stride = merge_stride
         self.claude_base_url = claude_base_url
+        self.upstream_base = upstream_base
         self.proxy = proxy
         self.client_key = client_key
         self.queue_timeout = queue_timeout
@@ -1666,6 +1680,8 @@ class PoolHTTPServer(ThreadingHTTPServer):
         self.skipped = skipped
         self.scheduler = Scheduler(pool.accounts, per_account)
         self.opener = proxy_opener(proxy, _NoRedirect())
+        # Локальный посредник не должен идти через внешний HTTP-прокси.
+        self.direct_opener = proxy_opener(None, _NoRedirect())
         super().__init__(address, PoolHandler)
 
 
@@ -1718,6 +1734,7 @@ def create_server(
     merge_max_items: int = 90,
     merge_stride: int = 16,
     claude_base_url: str | None = None,
+    upstream_base: str | None = None,
     probed: int = 0,
     skipped: int = 0,
     usage_path: Path | None = None,
@@ -1755,6 +1772,11 @@ def create_server(
         _validate_account_base(account)
     if proxy is not None:
         proxy = _valid_proxy(proxy)
+    if upstream_base is not None:
+        checked = _valid_base_url(upstream_base)
+        if checked is None:
+            raise PoolError("Некорректный --upstream.")
+        upstream_base = checked.rstrip("/")
     server = PoolHTTPServer(
         (host, port),
         pool,
@@ -1772,6 +1794,7 @@ def create_server(
         merge_max_items=merge_max_items,
         merge_stride=merge_stride,
         claude_base_url=claude_base_url,
+        upstream_base=upstream_base,
         probed=probed,
         skipped=skipped,
     )
@@ -1930,6 +1953,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--claude-upstream", default=None,
                         help="Upstream для /v1/messages, например "
                              "https://api.xingchiapi.com/v1; по умолчанию выключено.")
+    parser.add_argument("--upstream", default=os.environ.get("XINGCHI_UPSTREAM"),
+                        help="Пересылать запросы обычных аккаунтов на этот base URL "
+                             "(например, локальный merge-прокси); проверка ключей "
+                             "остаётся на исходных адресах.")
     parser.add_argument("--probe", action=argparse.BooleanOptionalAction,
                         default=True,
                         help="Проверять живость ключей при старте (по умолчанию включено).")
@@ -2067,6 +2094,7 @@ def main(argv: list[str] | None = None) -> int:
             merge_max_items=args.merge_max_items,
             merge_stride=args.merge_stride,
             claude_base_url=args.claude_upstream,
+            upstream_base=args.upstream,
             probed=probed,
             skipped=probe_skipped,
         )

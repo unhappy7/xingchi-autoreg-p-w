@@ -227,7 +227,7 @@
     </article>
     <details class="card block results scan-help"><summary>Как читать результаты</summary>
       <p>«Ответы» — завершённые генерации с непустым текстом. «Верно» — точное совпадение с последовательностью из 20 чисел через пробел. Оба счётчика показаны относительно числа попыток.</p>
-      <p>Отсчёт идёт от начала запроса к провайдеру или к пулу. TTFS — первое событие SSE, TTFT — первый видимый текст, без роли и отдельных полей рассуждений. Полное время включает ожидание. Буферизация релея может задержать выдачу текста.</p>
+      <p>Отсчёт идёт от начала запроса к пулу. TTFS — первое событие SSE, TTFT — первый видимый текст, без роли и отдельных полей рассуждений. Полное время включает ожидание. Буферизация релея может задержать выдачу текста.</p>
       <p>TPS — оценка токенов в секунду между первым и последним фрагментами, TPOT — миллисекунд на токен. Из выходных токенов вычитаем известные токены рассуждений и первый токен. Фрагмент может включать несколько токенов.</p>
       <p>Прочерк означает, что данных нет. Для JSON нет TTFS и TTFT. Для одного фрагмента или ответа без расхода токенов нет TPS и TPOT.</p>
       <p>Полосы сравнивают медианное полное время на общей шкале. P95 — значение, которое не превышают 95% замеров. При числе замеров меньше 20 это максимум.</p>
@@ -242,6 +242,10 @@
         <div class="action"><button id="stop" class="danger" disabled><svg><use href="#power"/></svg><span>Остановить пул и авторегистрацию</span></button><p id="stop-help">Панель останется доступной.</p></div>
       </article>
       <form class="card block" id="reg-form" method="post"><div class="heading"><h2><svg><use href="#tune"/></svg>Авторегистрация</h2><span class="badge" id="reg-status">Проверка</span></div>
+        <div class="aff-info hint">
+          <p>Код AFF: <bdi id="aff-code">—</bdi> · Источник: <span id="aff-source">—</span></p>
+          <p id="aff-running" hidden>У запущенного процесса код может отличаться от текущей настройки панели.</p>
+        </div>
         <fieldset id="reg-fields" disabled>
           <label for="count">Количество аккаунтов <small>От 1 до 40</small></label><input id="count" type="number" value="12" min="1" max="40" required>
           <fieldset class="field"><legend>Параллельность</legend><div class="switch">
@@ -261,6 +265,7 @@
   <section data-view="logs" hidden>
     <div class="page"><h1>Журналы</h1><p>Последние 60 строк каждого процесса</p></div>
     <article class="card block"><div class="log-tools"><div class="switch"><button data-log="pool" aria-pressed="true">Пул</button><button data-log="autoreg" aria-pressed="false">Авторегистрация</button></div><button id="freeze"><svg><use href="#pause"/></svg><span>Приостановить</span></button></div>
+      <p class="hint" id="log-mask-note" hidden>У выданного ключа видны только последние 4 символа. В старых записях ключ скрыт целиком.</p>
       <label class="wrap-log"><input type="checkbox" id="wrap-log" checked>Переносить длинные строки</label>
       <pre tabindex="0" id="log" aria-label="Содержимое журнала"></pre>
     </article>

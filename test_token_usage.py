@@ -75,17 +75,6 @@ class TokenUsageTests(unittest.TestCase):
             self.record(data)
         self.assertEqual(usage.summary(self.path)["today"], counters(30, 30, 60, 4))
 
-    def test_message_stream_keeps_input_and_latest_cumulative_output(self):
-        sample = usage.UsageSample()
-        sample.stream({
-            "type": "message_start",
-            "message": {"usage": {"input_tokens": 12, "output_tokens": 1}},
-        })
-        sample.stream({"type": "message_delta", "usage": {"output_tokens": 3}})
-        sample.stream({"type": "message_delta", "usage": {"output_tokens": 8}})
-        sample.save(self.path)
-        self.assertEqual(usage.summary(self.path)["all"], counters(12, 8, 20, 1))
-
     def test_stream_keeps_last_valid_snapshot_once(self):
         event = {
             "type": "response.completed",

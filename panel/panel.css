@@ -128,6 +128,9 @@ textarea { resize:vertical; min-height:68px }
 label,legend { display:block; font-size:14px; font-weight:550 }
 fieldset>label,.field-title,legend { margin-bottom:8px }
 small { font-size:12px; color:var(--muted); margin-left:6px; font-weight:400 }
+.aff-info { margin-bottom:16px; overflow-wrap:anywhere }
+.aff-info p:first-child { color:var(--fg); margin-bottom:4px }
+#aff-code { font:500 1em var(--mono) }
 fieldset>.hint { margin:7px 0 18px }
 fieldset>button { width:100%; margin-top:22px }
 .field { margin-top:21px }
